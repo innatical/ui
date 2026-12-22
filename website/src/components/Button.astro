@@ -1,0 +1,49 @@
+---
+import type { HTMLAttributes } from "astro/types";
+
+type Props = {
+  variant?: "primary" | "outline";
+  size?: "default" | "compact";
+  class?: string;
+} & (
+  | ({ as?: "button"; href?: never } & HTMLAttributes<"button">)
+  | ({ as?: "a"; href: string } & HTMLAttributes<"a">)
+  | ({ as: "summary"; href?: never } & HTMLAttributes<"summary">)
+);
+
+const {
+  as,
+  href,
+  variant = "outline",
+  size = "default",
+  class: className,
+  ...attributes
+} = Astro.props;
+const Tag = as ?? (href ? "a" : "button");
+---
+
+<Tag
+  {...Tag === "button" ? { type: "button" } : {}}
+  {...attributes}
+  href={href}
+  class:list={[
+    "inline-flex items-center justify-center rounded-sm border text-sm tracking-tight",
+    size === "compact" ? "min-h-7 px-2 py-0.5" : "min-h-9 px-3.5 py-1.5",
+    "inset-shadow-[0_-2px_0] hover:shadow-none hover:inset-shadow-none active:shadow-none active:inset-shadow-none",
+    Tag !== "summary" &&
+      "motion-safe:pointer-fine:active:translate-y-px motion-safe:pointer-fine:active:scale-[.99]",
+    "aria-pressed:border-neutral-700 aria-pressed:bg-neutral-200",
+    variant === "primary"
+      ? [
+          "border-transparent bg-linear-to-b from-neutral-700 to-neutral-900 text-white shadow-xs shadow-black/10 inset-shadow-neutral-950 hover:bg-none hover:bg-neutral-800",
+          "dark:from-neutral-100 dark:to-neutral-300 dark:text-neutral-950 dark:inset-shadow-neutral-400 dark:hover:bg-neutral-200",
+        ]
+      : [
+          "bg-white/50 text-neutral-900 inset-shadow-black/8 hover:bg-neutral-100",
+          "dark:bg-neutral-900 dark:text-neutral-100 dark:inset-shadow-black/60 dark:hover:bg-neutral-800 dark:aria-pressed:bg-neutral-800",
+        ],
+    className,
+  ]}
+>
+  <slot />
+</Tag>

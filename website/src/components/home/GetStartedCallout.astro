@@ -1,0 +1,29 @@
+---
+import Button from "@/components/Button.astro";
+import Section from "@/components/Section.astro";
+import TextLink from "@/components/TextLink.astro";
+import { docsGuides, introductionHref } from "@/lib/docs-navigation";
+import ContentWidth from "./ContentWidth.astro";
+---
+
+<Section aria-labelledby="start-title" spacing="home" divider>
+  <ContentWidth class="space-y-3">
+    <h2
+      id="start-title"
+      class="text-3xl leading-tight tracking-tight sm:text-[2rem]"
+    >
+      Start building with GPUI
+    </h2>
+    <p class="text-neutral-700 dark:text-neutral-300">
+      Open your first window, then explore runnable examples.
+    </p>
+    <p class="text-neutral-700 dark:text-neutral-300">
+      Using GPUI in production? Tell us what you’re building at{" "}
+      <TextLink href="mailto:hi@zed.dev">hi@zed.dev</TextLink>.
+    </p>
+    <div class="flex flex-wrap gap-3">
+      <Button variant="primary" href={introductionHref}>Get Started</Button>
+      <Button href={docsGuides.examples.href}>Browse Examples</Button>
+    </div>
+  </ContentWidth>
+</Section>

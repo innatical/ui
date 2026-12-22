@@ -1,0 +1,73 @@
+---
+import type { MarkdownHeading } from "astro";
+import PageOutline from "@/components/docs/PageOutline.astro";
+import Markdown from "@/components/Markdown.astro";
+import MobileMenu from "@/components/MobileMenu.astro";
+import { docsNavigationGroups } from "@/lib/docs-navigation";
+import DocsLayout from "./DocsLayout.astro";
+
+interface Props {
+  title: string;
+  description: string;
+  headings: MarkdownHeading[];
+  source?: string;
+}
+const { title, description, headings, source } = Astro.props;
+const path = `${Astro.url.pathname.replace(/\/$/, "")}/`;
+const group = docsNavigationGroups.find(({ links }) =>
+  links.some(({ href }) => href === path),
+);
+const outline = headings.filter(({ depth }) => depth === 2 || depth === 3);
+---
+
+<DocsLayout title={`${title} — GPUI Docs`} {description} {source} {outline}>
+  <main id="main-content" tabindex="-1" class="min-w-0">
+    <nav
+      aria-label="Breadcrumb"
+      class="border-b px-5 py-3 text-sm wrap-anywhere text-neutral-600 sm:px-8 dark:text-neutral-400"
+    >
+      <a
+        href="/docs/"
+        class="hover:text-black hover:underline dark:hover:text-neutral-100"
+        >Docs</a
+      >
+      {
+        group?.title && (
+          <span>
+            {" "}
+            <span aria-hidden="true">/</span> {group.title}
+          </span>
+        )
+      }
+      <span aria-hidden="true"> / </span>
+      <span aria-current="page" class="text-neutral-950 dark:text-neutral-100"
+        >{title}</span
+      >
+    </nav>
+    {
+      outline.length > 0 && (
+        <MobileMenu label="On this page" until="xl" class="border-b">
+          <PageOutline headings={outline} />
+        </MobileMenu>
+      )
+    }
+    <div class="mx-auto max-w-[46rem] px-5 pt-10 pb-16 sm:px-8 lg:pt-14">
+      <article class="min-w-0" data-pagefind-body>
+        <Markdown>
+          <slot />
+        </Markdown>
+      </article>
+    </div>
+  </main>
+</DocsLayout>
+
+<style>
+  article :global(h1) {
+    letter-spacing: -0.045em;
+    text-wrap: balance;
+  }
+
+  article :global(:is(h1, h2, h3, h4, h5, h6)[id]) {
+    scroll-margin-top: 1rem;
+  }
+</style>

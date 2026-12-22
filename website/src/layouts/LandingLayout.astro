@@ -1,0 +1,19 @@
+---
+import LandingNav from "@/components/LandingNav.astro";
+import LandingFooter from "@/components/LandingFooter.astro";
+import BaseLayout from "./BaseLayout.astro";
+
+interface Props {
+  description: string;
+}
+
+const { description } = Astro.props;
+---
+
+<BaseLayout {description}>
+  <div class="flex min-h-dvh flex-col [&>main]:flex-1">
+    <LandingNav />
+    <slot />
+    <LandingFooter />
+  </div>
+</BaseLayout>

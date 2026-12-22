@@ -1,0 +1,49 @@
+---
+import { getCollection, render } from "astro:content";
+import ExampleGallery from "@/components/docs/ExampleGallery.astro";
+import DocsChapterLayout from "@/layouts/DocsChapterLayout.astro";
+import { chapterGroups } from "@/lib/docs-navigation";
+import { chapterSegment, introductionChapter } from "@/lib/gpui-docs.mjs";
+
+export async function getStaticPaths() {
+  const entries = await getCollection("gpuiDocs");
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const chapters = chapterGroups.flatMap((group) => group.chapters);
+
+  return chapters.map(({ id }) => {
+    const entry = byId.get(id);
+    if (!entry)
+      throw new Error(`GPUI SUMMARY.md lists a missing chapter: ${id}`);
+
+    return {
+      params: { chapter: chapterSegment(id) },
+      props: { entry },
+    };
+  });
+}
+
+const { entry } = Astro.props;
+const { Content, headings } = await render(entry);
+const title =
+  entry.id === introductionChapter.id
+    ? introductionChapter.title
+    : entry.data.title;
+const source = `https://github.com/zed-industries/gpui/blob/main/docs/src/${entry.id}.md`;
+---
+
+<DocsChapterLayout
+  {title}
+  description={entry.data.description}
+  headings={headings}
+  source={source}
+>
+  {
+    entry.id === "examples" ? (
+      <ExampleGallery {headings}>
+        <Content />
+      </ExampleGallery>
+    ) : (
+      <Content />
+    )
+  }
+</DocsChapterLayout>

@@ -1,0 +1,46 @@
+---
+import { communityChannels } from "@/lib/community";
+import ExternalLinkIcon from "./ExternalLinkIcon.astro";
+import GpuiLogo from "./GpuiLogo.astro";
+import TextLink from "./TextLink.astro";
+import ThemeSwitcher from "./ThemeSwitcher";
+import ContentWidth from "./home/ContentWidth.astro";
+---
+
+<footer class="border-t py-5 sm:py-4">
+  <ContentWidth
+    class="flex flex-col items-start gap-x-4 gap-y-3 sm:flex-row sm:flex-wrap sm:items-center"
+  >
+    <div class="flex items-center gap-4 sm:min-w-0 sm:flex-1">
+      <a
+        href="/"
+        class="inline-flex min-h-6 items-center"
+        aria-label="GPUI home"
+      >
+        <GpuiLogo />
+      </a>
+      <p
+        class="text-xs whitespace-nowrap text-neutral-600 dark:text-neutral-400"
+      >
+        Apache-2.0
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-4">
+      <nav aria-label="Footer" class="flex flex-wrap gap-4 text-xs">
+        {
+          [
+            ["GitHub", "https://github.com/zed-industries/gpui"],
+            ["Discord", communityChannels.discord.href],
+            ["Zed", "https://zed.dev"],
+            ["Delta", "https://delta.dev"],
+          ].map(([label, href]) => (
+            <TextLink {href}>
+              {label} <ExternalLinkIcon />
+            </TextLink>
+          ))
+        }
+      </nav>
+      <ThemeSwitcher client:idle />
+    </div>
+  </ContentWidth>
+</footer>
