@@ -24,6 +24,19 @@ gpui_renderer_wgpu = { git = "https://github.com/innatical/ui", tag = "gpui-v0.3
 # ...and the other gpui crates listed in this repo's Cargo.toml
 ```
 
+## Working on it from an app
+
+To try kit changes in an app before tagging them, point the app at this checkout in a gitignored `.cargo/config.toml`:
+
+```toml
+[patch."https://github.com/innatical/ui"]
+innui = { path = "../ui/crates/innui" }
+```
+
+Cargo can't override a patch with another patch, so to try GPUI changes, temporarily point the app's `[patch.crates-io]` entries at `../ui/.gpui/crates/...` instead of the tag.
+
+For React, run `bun link` here and `bun link @innatical/ui` in the app. When you're done, tag a release, bump the app's tag, and delete the override.
+
 ## The kit
 
 Call `innui::init` once to load the fonts and bind the text input's keys, and set an `innui::Theme` as a global. Font Awesome icons are the app's to provide: the kit draws `icons/fa/<name>.svg` through the app's `AssetSource`, and `innui::asset` serves the kit's own files.
