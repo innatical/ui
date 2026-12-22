@@ -3,6 +3,7 @@
 The design system shared by innaticalOS, its installer, innatical Games and our websites. It has three parts:
 
 - `crates/innui` is the GPUI kit: the theme, buttons, text input, menus, dialogs, charts and the fonts.
+- `crates/innui-icons` builds the Font Awesome icons an app uses into it, Pro or Free.
 - `gpui/patches` holds our changes to [GPUI](https://github.com/zed-industries/gpui), such as backdrop blur, rounded clipping and squircle corners.
 - `react` is `@innatical/ui`, the generic React components and the styling our websites share.
 
@@ -16,7 +17,7 @@ Cargo only applies `[patch]` at the top of a workspace, so every app patches GPU
 
 ```toml
 [dependencies]
-innui = { git = "https://github.com/innatical/ui", tag = "v0.1.0" }
+innui = { git = "https://github.com/innatical/ui", tag = "v0.2.0" }
 
 [patch.crates-io]
 gpui = { git = "https://github.com/innatical/ui", tag = "gpui-v0.3.0-7008ba16" }
@@ -39,10 +40,37 @@ For React, run `bun link` here and `bun link @innatical/ui` in the app. When you
 
 ## The kit
 
-Call `innui::init` once to load the fonts and bind the text input's keys, and set an `innui::Theme` as a global. Font Awesome icons are the app's to provide: the kit draws `icons/fa/<name>.svg` through the app's `AssetSource`, and `innui::asset` serves the kit's own files.
+Call `innui::init` once to load the fonts and bind the text input's keys, set an `innui::Theme` as a global, and pass an `innui::Assets` to `with_assets`. The kit draws Font Awesome icons by name, as `icons/fa/<name>.svg`.
+
+## Icons
+
+List the icons the app uses in a `fa.txt`, separated by spaces or lines, and build them from `build.rs` with `innui-icons` as a build dependency:
+
+```rust
+fn main() {
+    innui_icons::Icons::from_file("fa.txt")
+        .free_fallback("grid-2", "table-cells-large")
+        .write()
+        .unwrap();
+}
+```
+
+Then include the list and hand it to the kit:
+
+```rust
+mod fa_icons {
+    include!(concat!(env!("OUT_DIR"), "/fa_icons.rs"));
+}
+
+const ASSETS: innui::Assets = innui::Assets { icons: fa_icons::FA, files: &[] };
+```
+
+The build downloads Font Awesome's solid icons from npm. When `FONTAWESOME_PACKAGE_TOKEN` is set it uses Pro from Font Awesome's registry, and otherwise Free, so the Pro icons never have to be committed. `free_fallback` names a Free icon to draw instead of a Pro-only one, and `shrink` scales a glyph down inside its box. The icons the kit's own widgets draw are always included.
+
+Pro icons end up in the compiled app, so don't share build caches from builds that have the token with people who aren't licensed.
 
 ## React
 
-Install it from GitHub with `bun add github:innatical/ui#v0.1.0`. Import `@innatical/ui/styles.css` after Tailwind in the app's stylesheet, and components by name, such as `@innatical/ui/button`. The package ships TypeScript source, and the app's Tailwind build picks up its classes.
+Install it from GitHub with `bun add github:innatical/ui#v0.2.0`. Import `@innatical/ui/styles.css` after Tailwind in the app's stylesheet, and components by name, such as `@innatical/ui/button`. The package ships TypeScript source, and the app's Tailwind build picks up its classes.
 
 Only components every site could use belong here. Anything one app needs stays in that app.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/innui"]
+members = ["crates/innui", "crates/innui-icons"]
 exclude = [".gpui"]
 
 [workspace.package]
@@ -10,7 +10,6 @@ publish = false
 
 [workspace.dependencies]
 gpui = { version = "=0.3.0", default-features = false }
-gpui_platform = { version = "=0.3.0", default-features = false }
 
 [patch.crates-io]
 gpui = { path = ".gpui/crates/gpui" }

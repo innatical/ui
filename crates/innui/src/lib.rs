@@ -21,7 +21,7 @@ use std::{
 };
 
 use anyhow::Result;
-use gpui::App;
+use gpui::{App, AssetSource, SharedString};
 
 pub use color::Color;
 pub use theme::{Accent, Theme};
@@ -75,14 +75,24 @@ pub fn copy_shortcut(key: &str) -> String {
 
 const ASSETS: &[(&str, &[u8])] = &[("icons/logo.svg", include_bytes!("../assets/icons/logo.svg"))];
 
-/// The kit's own files, for the app's `AssetSource` to fall back on. Font Awesome icons are the
-/// app's to provide, at `icons/fa/<name>.svg`.
-pub fn asset(path: &str) -> Option<&'static [u8]> {
-    ASSETS.iter().find(|(name, _)| *name == path).map(|(_, bytes)| *bytes)
+/// Serves Font Awesome icons at `icons/fa/<name>.svg` from the list innui-icons generates, then the app's
+/// own files, then the kit's.
+pub struct Assets {
+    pub icons: &'static [(&'static str, &'static str)],
+    pub files: &'static [(&'static str, &'static [u8])],
 }
 
-pub fn assets() -> impl Iterator<Item = &'static str> {
-    ASSETS.iter().map(|(name, _)| *name)
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(name) = path.strip_prefix("icons/fa/").and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(self.icons.iter().find(|(n, _)| *n == name).map(|(_, svg)| Cow::Borrowed(svg.as_bytes())));
+        }
+        Ok(self.files.iter().chain(ASSETS).find(|(name, _)| *name == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(self.files.iter().chain(ASSETS).filter(|(name, _)| name.starts_with(path)).map(|(name, _)| (*name).into()).collect())
+    }
 }
 
 /// Loads the fonts and binds the text input's keys.

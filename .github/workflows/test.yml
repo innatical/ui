@@ -29,7 +29,7 @@ jobs:
             .gpui
           cache-on-failure: true
       - run: sh scripts/gpui.sh
-      - run: cargo test --locked -p innui
+      - run: cargo test --locked -p innui -p innui-icons
       - run: cargo check --locked -p innui --target wasm32-unknown-unknown
       - name: Build the patched Linux platform
         run: cargo check --manifest-path .gpui/Cargo.toml -p gpui_platform_linux --no-default-features --features wayland

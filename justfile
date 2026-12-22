@@ -14,6 +14,6 @@ gpui-tag:
     ./scripts/gpui-tag.sh --dry-run
 
 test: gpui
-    cargo test -p innui
+    cargo test -p innui -p innui-icons
     cargo check -p innui --target wasm32-unknown-unknown
     bun run types
