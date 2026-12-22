@@ -1,0 +1,750 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innui <innui@localhost>
+Date: Mon, 21 Dec 2026 16:58:51 -0800
+Subject: [PATCH] Resize Wayland windows without reallocating the surface
+
+WgpuRenderer can round its surface up to a size step and reserve the screen's size during an interactive resize, drawing only the window's part, which the Wayland viewport crops. Configures the throttle holds back are applied at the next frame instead of dropped, one per compositor frame. Set GPUI_FRAME_TRACE to log frame and resize timings.
+---
+ .../src/linux/wayland/window.rs               | 302 +++++++++++++-----
+ .../gpui_renderer_wgpu/src/wgpu_renderer.rs   | 145 ++++++++-
+ 2 files changed, 354 insertions(+), 93 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index d3df641..aba82d2 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -5,7 +5,7 @@ use std::{
+     ptr::NonNull,
+     rc::Rc,
+     sync::Arc,
+-    time::Instant,
++    time::{Duration, Instant},
+ };
+ 
+ use calloop::ping::Ping;
+@@ -48,6 +48,22 @@ use gpui::{
+ };
+ use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+ 
++// A multiple of every integer buffer scale up to 6, as wl_surface requires of buffer sizes.
++const SURFACE_SIZE_STEP: u32 = 240;
++
++fn frame_trace() -> bool {
++    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *TRACE.get_or_init(|| std::env::var_os("GPUI_FRAME_TRACE").is_some())
++}
++
++#[derive(Default)]
++struct FrameTrace {
++    resized_at: Option<Instant>,
++    resizes: u32,
++    resize_cost: Duration,
++    drew: Option<(Duration, Size<DevicePixels>)>,
++}
++
+ #[derive(Default)]
+ pub(crate) struct Callbacks {
+     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+@@ -96,6 +112,7 @@ fn layer_shell_protocol_size(size: Size<Pixels>) -> Size<u32> {
+ }
+ 
+ #[derive(Debug)]
++#[derive(Clone)]
+ struct InProgressConfigure {
+     size: Option<Size<Pixels>>,
+     fullscreen: bool,
+@@ -117,6 +134,9 @@ pub struct WaylandWindowState {
+     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
+     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
+     viewport: Option<wp_viewport::WpViewport>,
++    buffer_scale: i32,
++    /// The size of the buffer last presented, which the viewport's source must stay within.
++    presented: Size<DevicePixels>,
+     outputs: FxHashMap<ObjectId, Output>,
+     display: Option<(ObjectId, Output)>,
+     globals: Globals,
+@@ -143,6 +163,11 @@ pub struct WaylandWindowState {
+     pending_frame_callback: Option<wl_callback::WlCallback>,
+     in_progress_configure: Option<InProgressConfigure>,
+     resize_throttle: bool,
++    /// The latest interactive resize the throttle held back, applied at the next frame.
++    deferred_configure: Option<InProgressConfigure>,
++    /// Whether the surface is held at the size of the screen while the window is resized.
++    reserving: bool,
++    trace: FrameTrace,
+     in_progress_window_controls: Option<WindowControls>,
+     window_controls: WindowControls,
+     client_inset: Option<Pixels>,
+@@ -595,8 +620,13 @@ impl WaylandWindowState {
+                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
+                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
+             };
+-            WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
++            let mut renderer = WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?;
++            if viewport.is_some() {
++                renderer.set_size_step(SURFACE_SIZE_STEP);
++            }
++            renderer
+         };
++        let presented = renderer.viewport_size();
+ 
+         if let WaylandSurfaceState::Xdg(ref xdg_state) = surface_state {
+             if let Some(title) = options.titlebar.and_then(|titlebar| titlebar.title) {
+@@ -624,6 +654,8 @@ impl WaylandWindowState {
+             kde_blur: None,
+             background_effects: None,
+             viewport,
++            buffer_scale: 1,
++            presented,
+             globals,
+             outputs: FxHashMap::default(),
+             display: None,
+@@ -640,6 +672,9 @@ impl WaylandWindowState {
+             window_bounds: bounds,
+             in_progress_configure: None,
+             resize_throttle: false,
++            deferred_configure: None,
++            reserving: false,
++            trace: FrameTrace::default(),
+             client,
+             appearance,
+             handle,
+@@ -953,9 +988,20 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
++        // Interactive resizes are drawn as they arrive, but only one per compositor frame.
++        let deferred = if signal_source == FrameRequestSource::NativeCallback {
++            let mut state = self.state.borrow_mut();
++            state.resize_throttle = false;
++            state.deferred_configure.take()
++        } else {
++            None
++        };
++        if let Some(configure) = deferred {
++            self.state.borrow_mut().in_progress_configure = Some(configure);
++            self.apply_configure(None);
++        }
+         self.frame_loop.set(FrameLoop::Ticking);
+-        let mut state = self.state.borrow_mut();
+-        state.resize_throttle = false;
++        let state = self.state.borrow_mut();
+         // GPUI may throttle this tick without calling draw, so leave the request
+         // latched until a draw actually reaches the renderer.
+         let force_render = state.redraw_requested;
+@@ -967,6 +1013,7 @@ impl WaylandWindowStatePtr {
+             self.frame_loop.set(FrameLoop::Parked);
+             return;
+         };
++        let started = Instant::now();
+         request_frame_callback(RequestFrameOptions {
+             force_render,
+             require_presentation,
+@@ -975,6 +1022,24 @@ impl WaylandWindowStatePtr {
+         });
+         self.update_ime_enabled();
+         drop(callbacks);
++        if frame_trace() {
++            let mut state = self.state.borrow_mut();
++            if let Some((draw, size)) = state.trace.drew.take() {
++                let trace = std::mem::take(&mut state.trace);
++                log::info!(
++                    target: "gpui_frame",
++                    "{}x{} {:?}: frame {:.1}ms (draw {:.1}ms), resize {:.1}ms over {}, since resize {}",
++                    size.width.0,
++                    size.height.0,
++                    signal_source,
++                    started.elapsed().as_secs_f64() * 1e3,
++                    draw.as_secs_f64() * 1e3,
++                    trace.resize_cost.as_secs_f64() * 1e3,
++                    trace.resizes,
++                    trace.resized_at.map_or("-".into(), |at| format!("{:.1}ms", at.elapsed().as_secs_f64() * 1e3)),
++                );
++            }
++        }
+ 
+         self.complete_frame();
+     }
+@@ -1106,101 +1171,139 @@ impl WaylandWindowStatePtr {
+ 
+     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
+         if let xdg_surface::Event::Configure { serial } = event {
+-            {
+-                let mut state = self.state.borrow_mut();
+-                if let Some(window_controls) = state.in_progress_window_controls.take() {
+-                    state.window_controls = window_controls;
++            self.apply_configure(Some(serial));
++        }
++    }
+ 
+-                    drop(state);
+-                    let mut callbacks = self.callbacks.borrow_mut();
+-                    if let Some(appearance_changed) = callbacks.appearance_changed.as_mut() {
+-                        appearance_changed();
+-                    }
++    /// Applies the configure in progress, acknowledging it when it comes with a serial.
++    fn apply_configure(&self, serial: Option<u32>) {
++        let mut draw_now = false;
++        {
++            let mut state = self.state.borrow_mut();
++            if let Some(window_controls) = state.in_progress_window_controls.take() {
++                state.window_controls = window_controls;
++
++                drop(state);
++                let mut callbacks = self.callbacks.borrow_mut();
++                if let Some(appearance_changed) = callbacks.appearance_changed.as_mut() {
++                    appearance_changed();
+                 }
+             }
+-            {
+-                let mut state = self.state.borrow_mut();
++        }
++        {
++            let mut state = self.state.borrow_mut();
+ 
+-                if let Some(mut configure) = state.in_progress_configure.take() {
+-                    let got_unmaximized = state.maximized && !configure.maximized;
+-                    let fullscreen_changed = state.fullscreen != configure.fullscreen;
+-                    let mode_changed = fullscreen_changed || state.maximized != configure.maximized;
+-                    state.fullscreen = configure.fullscreen;
+-                    state.maximized = configure.maximized;
+-                    state.tiling = configure.tiling;
+-                    let visibility_changed = state.visibility != configure.visibility;
+-                    state.visibility = configure.visibility;
+-                    // Limit interactive resizes to once per vblank
+-                    let throttled = configure.resizing && state.resize_throttle;
+-                    if throttled {
++            if let Some(mut configure) = state.in_progress_configure.take() {
++                let got_unmaximized = state.maximized && !configure.maximized;
++                let fullscreen_changed = state.fullscreen != configure.fullscreen;
++                let mode_changed = fullscreen_changed || state.maximized != configure.maximized;
++                state.fullscreen = configure.fullscreen;
++                state.maximized = configure.maximized;
++                state.tiling = configure.tiling;
++                let visibility_changed = state.visibility != configure.visibility;
++                state.visibility = configure.visibility;
++                // Limit interactive resizes to once per vblank
++                let throttled = configure.resizing && state.resize_throttle;
++                draw_now = configure.resizing && !throttled && serial.is_some();
++                if throttled {
++                    state.deferred_configure = Some(configure.clone());
++                    if let Some(serial) = serial {
+                         state.surface_state.ack_configure(serial);
+-                    } else {
+-                        if configure.resizing {
+-                            state.resize_throttle = true;
+-                        }
+-                        if !configure.fullscreen && !configure.maximized {
+-                            configure.size = if got_unmaximized {
+-                                Some(state.window_bounds.size)
+-                            } else {
+-                                compute_outer_size(state.inset(), configure.size, state.tiling)
+-                            };
+-                            if let Some(size) = configure.size {
+-                                state.window_bounds = Bounds {
+-                                    origin: Point::default(),
+-                                    size,
+-                                };
+-                            }
+-                        }
+                     }
+-                    let resized = configure.size.is_some_and(|size| size != state.bounds.size);
+-                    drop(state);
+-                    if visibility_changed {
+-                        self.report_visibility(configure.visibility);
++                } else {
++                    state.deferred_configure = None;
++                    if configure.resizing {
++                        state.resize_throttle = true;
+                     }
+-                    if !throttled && let Some(size) = configure.size {
+-                        self.resize(size);
++                    if !configure.fullscreen && !configure.maximized {
++                        configure.size = if got_unmaximized {
++                            Some(state.window_bounds.size)
++                        } else {
++                            compute_outer_size(state.inset(), configure.size, state.tiling)
++                        };
++                        if let Some(size) = configure.size {
++                            state.window_bounds = Bounds {
++                                origin: Point::default(),
++                                size,
++                            };
++                        }
+                     }
+-                    if fullscreen_changed {
+-                        self.notify_resize();
++                }
++                let resized = configure.size.is_some_and(|size| size != state.bounds.size);
++                let release = !configure.resizing && state.reserving;
++                if configure.resizing && !state.reserving {
++                    state.reserving = true;
++                    let screen = state.outputs.values().fold(Size::default(), |size: Size<DevicePixels>, output| Size {
++                        width: size.width.max(output.bounds.size.width),
++                        height: size.height.max(output.bounds.size.height),
++                    });
++                    let drawn = state.bounds.to_device_pixels(state.scale).size;
++                    if let Some(renderer) = &mut state.renderer {
++                        renderer.reserve_size(Some(screen));
++                        renderer.update_drawable_size(drawn);
+                     }
+-                    if throttled {
+-                        return;
++                }
++                drop(state);
++                if visibility_changed {
++                    self.report_visibility(configure.visibility);
++                }
++                if !throttled && let Some(size) = configure.size {
++                    self.resize(size);
++                }
++                if release {
++                    let mut state = self.state.borrow_mut();
++                    state.reserving = false;
++                    let drawn = state.bounds.to_device_pixels(state.scale).size;
++                    if let Some(renderer) = &mut state.renderer {
++                        renderer.reserve_size(None);
++                        renderer.update_drawable_size(drawn);
+                     }
+-                    // Same-size mode changes skip the resize callback, so report them as a move.
+-                    if mode_changed && !resized && !fullscreen_changed {
+-                        let callback = self.callbacks.borrow_mut().moved.take();
+-                        if let Some(mut fun) = callback {
+-                            fun();
+-                            self.callbacks.borrow_mut().moved = Some(fun);
+-                        }
++                }
++                if fullscreen_changed {
++                    self.notify_resize();
++                }
++                if throttled {
++                    return;
++                }
++                // Same-size mode changes skip the resize callback, so report them as a move.
++                if mode_changed && !resized && !fullscreen_changed {
++                    let callback = self.callbacks.borrow_mut().moved.take();
++                    if let Some(mut fun) = callback {
++                        fun();
++                        self.callbacks.borrow_mut().moved = Some(fun);
+                     }
+                 }
+             }
+-            let state = self.state.borrow_mut();
++        }
++        let state = self.state.borrow_mut();
++        if let Some(serial) = serial {
+             state.surface_state.ack_configure(serial);
++        }
+ 
+-            let window_geometry = inset_by_tiling(
+-                state.bounds.map_origin(|_| px(0.0)),
+-                state.inset(),
+-                state.tiling,
+-            )
+-            .map(|v| f32::from(v) as i32)
+-            .map_size(|v| if v <= 0 { 1 } else { v });
+-
+-            state.surface_state.set_geometry(
+-                window_geometry.origin.x,
+-                window_geometry.origin.y,
+-                window_geometry.size.width,
+-                window_geometry.size.height,
+-            );
++        let window_geometry = inset_by_tiling(
++            state.bounds.map_origin(|_| px(0.0)),
++            state.inset(),
++            state.tiling,
++        )
++        .map(|v| f32::from(v) as i32)
++        .map_size(|v| if v <= 0 { 1 } else { v });
+ 
+-            let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
+-            update_window(state);
+-            if initial_configure {
+-                self.frame(None, FrameRequestSource::NativeCallback);
+-            } else {
+-                self.request_redraw();
++        state.surface_state.set_geometry(
++            window_geometry.origin.x,
++            window_geometry.origin.y,
++            window_geometry.size.width,
++            window_geometry.size.height,
++        );
++
++        let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
++        update_window(state);
++        if initial_configure {
++            self.frame(None, FrameRequestSource::NativeCallback);
++        } else {
++            if draw_now && self.frame_loop.get() == FrameLoop::AwaitingCallback {
++                self.frame_loop.set(FrameLoop::Parked);
+             }
++            self.request_redraw();
+         }
+     }
+ 
+@@ -1454,6 +1557,7 @@ impl WaylandWindowStatePtr {
+                 // We use `PreferredBufferScale` instead to set the scale if it's available
+                 if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+                     state.surface.set_buffer_scale(scale);
++                    state.buffer_scale = scale;
+                     drop(state);
+                     self.rescale(scale as f32);
+                 } else {
+@@ -1476,6 +1580,7 @@ impl WaylandWindowStatePtr {
+                 // We use `PreferredBufferScale` instead to set the scale if it's available
+                 if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+                     state.surface.set_buffer_scale(scale);
++                    state.buffer_scale = scale;
+                     drop(state);
+                     self.rescale(scale as f32);
+                 } else {
+@@ -1490,6 +1595,7 @@ impl WaylandWindowStatePtr {
+                 // We use `WpFractionalScale` instead to set the scale if it's available
+                 if state.globals.fractional_scale_manager.is_none() {
+                     state.surface.set_buffer_scale(factor);
++                    state.buffer_scale = factor;
+                     drop(state);
+                     self.rescale(factor as f32);
+                     self.request_redraw();
+@@ -1552,17 +1658,27 @@ impl WaylandWindowStatePtr {
+                 state.scale = scale;
+             }
+             let device_bounds = state.bounds.to_device_pixels(state.scale);
++            let started = Instant::now();
+             if let Some(renderer) = &mut state.renderer {
+                 renderer.update_drawable_size(device_bounds.size);
+             }
++            if frame_trace() {
++                state.trace.resized_at.get_or_insert(started);
++                state.trace.resizes += 1;
++                state.trace.resize_cost += started.elapsed();
++            }
+             (state.bounds.size, state.scale)
+         };
+ 
++        let started = Instant::now();
+         let callback = self.callbacks.borrow_mut().resize.take();
+         if let Some(mut fun) = callback {
+             fun(size, scale);
+             self.callbacks.borrow_mut().resize = Some(fun);
+         }
++        if frame_trace() {
++            self.state.borrow_mut().trace.resize_cost += started.elapsed();
++        }
+ 
+         let state = self.state.borrow_mut();
+         if let Some(viewport) = &state.viewport {
+@@ -2100,10 +2216,30 @@ impl PlatformWindow for WaylandWindow {
+             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
+             state.pending_frame_callback = Some(callback);
+         }
+-        if renderer.draw(scene) {
++        let drawn = renderer.drawn_size();
++        let surface_size = renderer.viewport_size();
++        let crop = |viewport: &wp_viewport::WpViewport, buffer: Size<DevicePixels>, scale: i32| {
++            let scale = f64::from(scale.max(1));
++            let width = f64::from(drawn.width.0.min(buffer.width.0)) / scale;
++            let height = f64::from(drawn.height.0.min(buffer.height.0)) / scale;
++            viewport.set_source(0.0, 0.0, width, height);
++        };
++        if let Some(viewport) = &state.viewport {
++            crop(viewport, surface_size, state.buffer_scale);
++        }
++        let started = Instant::now();
++        let drew = renderer.draw(scene);
++        if frame_trace() {
++            state.trace.drew = Some((started.elapsed(), drawn));
++        }
++        if drew {
++            state.presented = surface_size;
+             state.presentation = PresentationState::Presented;
+             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+         } else {
++            if let Some(viewport) = &state.viewport {
++                crop(viewport, state.presented, state.buffer_scale);
++            }
+             state.presentation = state.presentation.failed();
+             self.0.frame_loop.set(FrameLoop::PresentationFailed);
+         }
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+index 788ce71..e7f813f 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -273,6 +273,9 @@ pub struct WgpuRenderer {
+     observed_error_generation: u64,
+     last_surface_error: Option<String>,
+     needs_redraw: bool,
++    drawn: (u32, u32),
++    size_step: u32,
++    reserved: (u32, u32),
+ }
+ 
+ impl WgpuRenderer {
+@@ -515,6 +518,7 @@ impl WgpuRenderer {
+             context: gpu_context,
+             compositor_gpu,
+             state: RendererState::Ready { surface, core },
++            drawn: (surface_config.width, surface_config.height),
+             surface_config,
+             atlas,
+             transparent_alpha_mode,
+@@ -526,6 +530,8 @@ impl WgpuRenderer {
+             observed_error_generation: 0,
+             last_surface_error: None,
+             needs_redraw: false,
++            size_step: 0,
++            reserved: (0, 0),
+         })
+     }
+ }
+@@ -1009,7 +1015,10 @@ impl WgpuRenderer {
+         let width = size.width.0 as u32;
+         let height = size.height.0 as u32;
+ 
+-        if width == self.surface_config.width && height == self.surface_config.height {
++        if (width, height) == self.drawn
++            && self.stepped(width, self.surface_config.width, self.reserved.0) == self.surface_config.width
++            && self.stepped(height, self.surface_config.height, self.reserved.1) == self.surface_config.height
++        {
+             return;
+         }
+ 
+@@ -1022,14 +1031,55 @@ impl WgpuRenderer {
+                 width, height, self.max_texture_size, clamped_width, clamped_height
+             );
+         }
+-        self.surface_config.width = clamped_width.max(1);
+-        self.surface_config.height = clamped_height.max(1);
++        self.drawn = (clamped_width.max(1), clamped_height.max(1));
++        let width = self.stepped(self.drawn.0, self.surface_config.width, self.reserved.0);
++        let height = self.stepped(self.drawn.1, self.surface_config.height, self.reserved.1);
++        if width == self.surface_config.width && height == self.surface_config.height {
++            return;
++        }
++        self.surface_config.width = width;
++        self.surface_config.height = height;
+ 
+         if let RendererState::Ready { surface, core } = &self.state {
+             surface.configure(&core.resources.device, &self.surface_config);
+         }
+     }
+ 
++    /// Rounds the surface up to multiples of `step` device pixels, keeping it while the drawn size
++    /// stays within reach, so resizing seldom reallocates. Only drawn size is rendered to; the
++    /// platform must crop the surface to `drawn_size`. Zero sizes the surface exactly.
++    pub fn set_size_step(&mut self, step: u32) {
++        self.size_step = step;
++    }
++
++    /// Keeps the surface at least `size` and never shrinks it until released with `None`, so a
++    /// window being resized doesn't reallocate. Takes effect at the next `update_drawable_size`.
++    pub fn reserve_size(&mut self, size: Option<Size<DevicePixels>>) {
++        self.reserved = size.map_or((0, 0), |size| {
++            let limit = |v: i32| (v.max(0) as u32).min(self.max_texture_size);
++            (limit(size.width.0), limit(size.height.0))
++        });
++    }
++
++    /// The part of the surface that is drawn, from its top left.
++    pub fn drawn_size(&self) -> Size<DevicePixels> {
++        Size {
++            width: DevicePixels(self.drawn.0 as i32),
++            height: DevicePixels(self.drawn.1 as i32),
++        }
++    }
++
++    fn stepped(&self, want: u32, have: u32, reserved: u32) -> u32 {
++        let step = self.size_step;
++        if step == 0 {
++            return want;
++        }
++        if have >= want.max(reserved) && (reserved > 0 || have - want < step * 2) {
++            return have;
++        }
++        want.max(reserved).next_multiple_of(step).min(self.max_texture_size).max(want)
++    }
++
+     pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
+         self.is_bgr = is_bgr;
+         if let Some(core) = self.core_mut() {
+@@ -1157,15 +1207,19 @@ impl WgpuRenderer {
+ 
+         // The acquired texture is the authority on frame dimensions; the surface
+         // configuration is only a request.
+-        let size = Size {
++        let target = Size {
+             width: DevicePixels(frame.texture.width() as i32),
+             height: DevicePixels(frame.texture.height() as i32),
+         };
++        let size = Size {
++            width: DevicePixels((self.drawn.0 as i32).min(target.width.0)),
++            height: DevicePixels((self.drawn.1 as i32).min(target.height.0)),
++        };
+         let frame_view = frame
+             .texture
+             .create_view(&wgpu::TextureViewDescriptor::default());
+         if let Err(error) =
+-            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
++            core.render_frame(scene, &frame_view, size, target, wgpu::Color::TRANSPARENT, None)
+         {
+             log::error!("{error:#}");
+             return false;
+@@ -1345,6 +1399,7 @@ impl WgpuRendererCore {
+         scene: &Scene,
+         target_view: &wgpu::TextureView,
+         size: Size<DevicePixels>,
++        target: Size<DevicePixels>,
+         clear_color: wgpu::Color,
+         queries: Option<&mut (dyn FrameQueries + 'static)>,
+     ) -> Result<()> {
+@@ -1374,7 +1429,7 @@ impl WgpuRendererCore {
+             bytemuck::bytes_of(&gamma_params),
+         );
+ 
+-        self.record_frame(scene, target_view, size, clear_color, queries)
++        self.record_frame(scene, target_view, size, target, clear_color, queries)
+             .inspect_err(|_| {
+                 // Queue writes are staged before encoding; flush them even if the frame fails.
+                 self.resources.queue.submit(std::iter::empty());
+@@ -1386,6 +1441,7 @@ impl WgpuRendererCore {
+         scene: &Scene,
+         frame_view: &wgpu::TextureView,
+         size: Size<DevicePixels>,
++        target: Size<DevicePixels>,
+         clear_color: wgpu::Color,
+         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
+     ) -> Result<()> {
+@@ -1433,7 +1489,7 @@ impl WgpuRendererCore {
+             .chain(scene.rounded_clips.iter().map(|clip| clip.order))
+             .collect();
+         splits.sort_unstable();
+-        self.ensure_depth_texture(size, blur.is_some());
++        self.ensure_depth_texture(target, blur.is_some());
+         let depth_view = self
+             .depth_texture
+             .as_ref()
+@@ -1455,7 +1511,7 @@ impl WgpuRendererCore {
+         let target_view = match blur.as_mut() {
+             Some(blur) => {
+                 blur.begin_frame();
+-                blur.scene_view(&self.resources().device, size).clone()
++                blur.scene_view(&self.resources().device, target).clone()
+             }
+             None => frame_view.clone(),
+         };
+@@ -2261,6 +2317,7 @@ impl WgpuRenderer {
+ 
+         self.surface_config.width = width;
+         self.surface_config.height = height;
++        self.drawn = (width, height);
+         self.surface_config.alpha_mode = alpha_mode;
+         if let Some(mode) = config.preferred_present_mode {
+             self.surface_config.present_mode = mode;
+@@ -2374,7 +2431,7 @@ impl WgpuRenderer {
+         self.state = RendererState::Released;
+         self.atlas.handle_device_lost(context);
+ 
+-        let is_bgr = self.is_bgr;
++        let (is_bgr, drawn, size_step, reserved) = (self.is_bgr, self.drawn, self.size_step, self.reserved);
+         *self = Self::new_internal(
+             Some(gpu_context.clone()),
+             context,
+@@ -2385,6 +2442,9 @@ impl WgpuRenderer {
+             self.atlas.clone(),
+         )?;
+         self.set_subpixel_layout(is_bgr);
++        self.drawn = drawn;
++        self.size_step = size_step;
++        self.reserved = reserved;
+ 
+         log::info!("GPU recovery complete");
+         Ok(())
+@@ -2767,7 +2827,7 @@ impl WgpuHeadlessRenderer {
+         };
+         let result = self
+             .core
+-            .render_frame(scene, &view, size, self.clear_color, queries);
++            .render_frame(scene, &view, size, size, self.clear_color, queries);
+         #[cfg(feature = "bench-support")]
+         if result.is_err() && recorded_frame {
+             if let Some(profiler) = &mut self.gpu_frame_profiler {
+@@ -2778,6 +2838,15 @@ impl WgpuHeadlessRenderer {
+         Ok(())
+     }
+ 
++    #[cfg(test)]
++    fn render_within(&mut self, scene: &Scene, size: Size<DevicePixels>, target: Size<DevicePixels>) -> anyhow::Result<image::RgbaImage> {
++        self.check_gpu_errors()?;
++        self.ensure_render_target(target)?;
++        let view = self.render_target.as_ref().context("headless render target missing")?.view.clone();
++        self.core.render_frame(scene, &view, size, target, self.clear_color, None)?;
++        self.read_image()
++    }
++
+     /// Copies the current render target back to the CPU. Dimensions come from the
+     /// target texture itself, so the copy can never disagree with what was rendered.
+     fn read_image(&mut self) -> anyhow::Result<image::RgbaImage> {
+@@ -3245,6 +3314,62 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn headless_renderer_draws_the_same_into_a_larger_target() -> anyhow::Result<()> {
++        let rect = |x: f32, y: f32, w: f32, h: f32| Bounds {
++            origin: Point { x: x.into(), y: y.into() },
++            size: Size { width: w.into(), height: h.into() },
++        };
++        let quad = |bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>, color: Hsla, radius: f32| Quad {
++            order: 0,
++            border_style: BorderStyle::Solid,
++            bounds,
++            content_mask: ContentMask { bounds: mask },
++            background: color.into(),
++            border_color: color,
++            corner_radii: Corners::all(ScaledPixels(radius)),
++            border_widths: Edges::default(),
++        };
++        let everything = rect(0.0, 0.0, 100.0, 70.0);
++        let clip = |end| gpui::RoundedClip {
++            order: 0,
++            end,
++            cutout: false,
++            circular: false,
++            bounds: everything,
++            content_mask: ContentMask { bounds: everything },
++            corner_radii: Corners::all(ScaledPixels(12.0)),
++        };
++        let mut scene = Scene::default();
++        scene.insert_primitive(quad(everything, everything, gpui::white(), 12.0));
++        scene.insert_primitive(clip(false));
++        scene.insert_primitive(quad(rect(0.0, 0.0, 50.0, 70.0), everything, gpui::red(), 0.0));
++        scene.insert_primitive(quad(rect(50.0, 0.0, 50.0, 70.0), everything, gpui::blue(), 0.0));
++        scene.insert_primitive(gpui::BackdropBlur {
++            order: 0,
++            radius: ScaledPixels(8.0),
++            fade: ScaledPixels(0.0),
++            fade_left: gpui::ScaledPixels(0.0),
++            bounds: everything,
++            content_mask: ContentMask { bounds: everything },
++            corner_radii: Corners::default(),
++        });
++        scene.insert_primitive(clip(true));
++        scene.finish();
++
++        let mut renderer = WgpuHeadlessRenderer::new()?.with_transparent_background();
++        let exact = renderer.render_scene_to_image(&scene, device_size(100, 70))?;
++        let within = renderer.render_within(&scene, device_size(100, 70), device_size(240, 240))?;
++        for y in 0..70 {
++            for x in 0..100 {
++                let (a, b) = (exact.get_pixel(x, y).0, within.get_pixel(x, y).0);
++                let off = a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0);
++                assert!(off <= 3, "({x}, {y}) is {b:?} in the larger target but {a:?} at its own size");
++            }
++        }
++        Ok(())
++    }
++
+     #[test]
+     fn headless_renderer_clips_what_is_painted_inside_a_rounded_clip() -> anyhow::Result<()> {
+         let rect = |x: f32, y: f32, w: f32, h: f32| Bounds {

@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/innui"]
+exclude = [".gpui"]
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+
+[patch.crates-io]
+gpui = { path = ".gpui/crates/gpui" }
+gpui-macros = { path = ".gpui/crates/gpui_macros" }
+gpui_bench_metrics = { path = ".gpui/crates/bench_metrics" }
+gpui_derive_refineable = { path = ".gpui/crates/refineable/derive_refineable" }
+gpui_http_client = { path = ".gpui/crates/http_client" }
+gpui_platform = { path = ".gpui/crates/gpui_platform" }
+gpui_platform_apple = { path = ".gpui/crates/gpui_platform_apple" }
+gpui_platform_ios = { path = ".gpui/crates/gpui_platform_ios" }
+gpui_platform_linux = { path = ".gpui/crates/gpui_platform_linux" }
+gpui_platform_macos = { path = ".gpui/crates/gpui_platform_macos" }
+gpui_platform_web = { path = ".gpui/crates/gpui_platform_web" }
+gpui_platform_windows = { path = ".gpui/crates/gpui_platform_windows" }
+gpui_refineable = { path = ".gpui/crates/refineable" }
+gpui_renderer_d3d11 = { path = ".gpui/crates/gpui_renderer_d3d11" }
+gpui_renderer_wgpu = { path = ".gpui/crates/gpui_renderer_wgpu" }
+gpui_scheduler = { path = ".gpui/crates/gpui_scheduler" }
+gpui_shared_string = { path = ".gpui/crates/gpui_shared_string" }
+gpui_sum_tree = { path = ".gpui/crates/sum_tree" }
+gpui_util = { path = ".gpui/crates/gpui_util" }

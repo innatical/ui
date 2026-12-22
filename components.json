@@ -1,0 +1,21 @@
+{
+  "$schema": "https://ui.shadcn.com/schema.json",
+  "style": "base-maia",
+  "rsc": false,
+  "tsx": true,
+  "tailwind": {
+    "config": "",
+    "css": "react/styles.css",
+    "baseColor": "zinc",
+    "cssVariables": true,
+    "prefix": ""
+  },
+  "aliases": {
+    "components": "react/src",
+    "utils": "react/src/utils",
+    "ui": "react/src",
+    "lib": "react/src",
+    "hooks": "react/src"
+  },
+  "iconLibrary": "lucide"
+}

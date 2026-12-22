@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innui <innui@localhost>
+Date: Mon, 21 Dec 2026 16:58:32 -0800
+Subject: [PATCH] Draw rounded corners as squircles, with a circular opt-out
+
+The wgpu renderer draws each rounded corner as a superellipse: twice the radius at exponent 4, easing back to a circle for pills. Rounded clips and backdrop blurs follow the same shape. Styled::circular_corners and Window::paint_circular_clip_start and _end keep circular arcs, such as for corners that must match a compositor's. Metal and D3D11 still draw circles.
+---
+ crates/gpui/src/color.rs                      |  5 +++
+ crates/gpui/src/scene.rs                      |  2 ++
+ crates/gpui/src/style.rs                      | 21 ++++++++---
+ crates/gpui/src/styled.rs                     |  6 ++++
+ crates/gpui/src/window.rs                     | 20 ++++++++---
+ .../gpui_platform_apple/src/metal_renderer.rs |  4 +++
+ crates/gpui_renderer_wgpu/src/blur.wgsl       | 19 ++++++++--
+ crates/gpui_renderer_wgpu/src/shaders.wgsl    | 35 ++++++++++++++++---
+ crates/gpui_renderer_wgpu/src/wgpu_blur.rs    |  8 ++---
+ .../gpui_renderer_wgpu/src/wgpu_renderer.rs   |  5 +++
+ 10 files changed, 106 insertions(+), 19 deletions(-)
+
+diff --git a/crates/gpui/src/color.rs b/crates/gpui/src/color.rs
+index 3bd893f..1f8b023 100644
+--- a/crates/gpui/src/color.rs
++++ b/crates/gpui/src/color.rs
+@@ -917,6 +917,11 @@ impl Background {
+         }
+     }
+ 
++    pub(crate) fn circular(mut self) -> Self {
++        self.pad = 1;
++        self
++    }
++
+     /// Use specified color space for color interpolation.
+     ///
+     /// <https://developer.mozilla.org/en-US/docs/Web/CSS/color-interpolation-method>
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index bf5ac0c..a226039 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -964,6 +964,8 @@ pub struct RoundedClip {
+     pub end: bool,
+     /// Keeps what is painted outside the rectangle instead of inside it.
+     pub cutout: bool,
++    /// Uses circular corners where the renderer would otherwise draw squircles.
++    pub circular: bool,
+     pub bounds: Bounds<ScaledPixels>,
+     pub content_mask: ContentMask<ScaledPixels>,
+     pub corner_radii: Corners<ScaledPixels>,
+diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
+index 7ec12d3..d5d9e40 100644
+--- a/crates/gpui/src/style.rs
++++ b/crates/gpui/src/style.rs
+@@ -288,6 +288,9 @@ pub struct Style {
+     #[refineable]
+     pub corner_radii: Corners<AbsoluteLength>,
+ 
++    /// Draws the corners as circular arcs, where the renderer would otherwise draw squircles.
++    pub circular_corners: bool,
++
+     /// Box shadow of the element
+     pub box_shadow: Vec<BoxShadow>,
+ 
+@@ -727,14 +730,14 @@ impl Style {
+                 None => Hsla::default(),
+             };
+             border_color.a = 0.;
+-            window.paint_quad(quad(
++            window.paint_quad(self.corner_style(quad(
+                 bounds,
+                 corner_radii,
+                 background_color.unwrap_or_default(),
+                 Edges::default(),
+                 border_color,
+                 self.border_style,
+-            ));
++            )));
+         }
+ 
+         window.paint_inset_shadows(bounds, corner_radii, &self.box_shadow);
+@@ -745,14 +748,14 @@ impl Style {
+             let border_widths = self.border_widths.to_pixels(rem_size);
+             let mut background = self.border_color.unwrap_or_default();
+             background.a = 0.;
+-            window.paint_quad(quad(
++            window.paint_quad(self.corner_style(quad(
+                 bounds,
+                 corner_radii,
+                 background,
+                 border_widths,
+                 self.border_color.unwrap_or_default(),
+                 self.border_style,
+-            ));
++            )));
+         }
+ 
+         #[cfg(debug_assertions)]
+@@ -768,6 +771,15 @@ impl Style {
+     }
+ }
+ 
++impl Style {
++    fn corner_style(&self, mut quad: crate::PaintQuad) -> crate::PaintQuad {
++        if self.circular_corners {
++            quad.background = quad.background.circular();
++        }
++        quad
++    }
++}
++
+ impl Default for Style {
+     fn default() -> Self {
+         Style {
+@@ -805,6 +817,7 @@ impl Default for Style {
+             border_color: None,
+             border_style: BorderStyle::default(),
+             corner_radii: Corners::default(),
++            circular_corners: false,
+             box_shadow: Default::default(),
+             text: TextStyleRefinement::default(),
+             mouse_cursor: None,
+diff --git a/crates/gpui/src/styled.rs b/crates/gpui/src/styled.rs
+index b9c7cc8..633ad6e 100644
+--- a/crates/gpui/src/styled.rs
++++ b/crates/gpui/src/styled.rs
+@@ -496,6 +496,12 @@ pub trait Styled: Sized {
+         self
+     }
+ 
++    /// Draws the element's rounded corners as circular arcs rather than squircles.
++    fn circular_corners(mut self) -> Self {
++        self.style().circular_corners = Some(true);
++        self
++    }
++
+     /// Sets the border style of the element.
+     fn border_dashed(mut self) -> Self {
+         self.style().border_style = Some(BorderStyle::Dashed);
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index ad28a22..0b21680 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5590,24 +5590,34 @@ impl Window {
+     /// Starts clipping what is painted next to a rounded rectangle, until the matching
+     /// [`Self::paint_rounded_clip_end`] with the same arguments. Clips may nest.
+     pub fn paint_rounded_clip_start(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) {
+-        self.insert_rounded_clip(bounds, corner_radii, false, false);
++        self.insert_rounded_clip(bounds, corner_radii, false, false, false);
+     }
+ 
+     /// Ends the clip started by [`Self::paint_rounded_clip_start`].
+     pub fn paint_rounded_clip_end(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) {
+-        self.insert_rounded_clip(bounds, corner_radii, true, false);
++        self.insert_rounded_clip(bounds, corner_radii, true, false, false);
++    }
++
++    /// Like [`Self::paint_rounded_clip_start`], with circular corners rather than squircles.
++    pub fn paint_circular_clip_start(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) {
++        self.insert_rounded_clip(bounds, corner_radii, false, false, true);
++    }
++
++    /// Ends the clip started by [`Self::paint_circular_clip_start`].
++    pub fn paint_circular_clip_end(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) {
++        self.insert_rounded_clip(bounds, corner_radii, true, false, true);
+     }
+ 
+     /// Starts keeping what is painted next only outside a rounded rectangle, until the matching
+     /// [`Self::paint_rounded_cutout_end`], such as a shadow that shouldn't show through a
+     /// translucent element, the way CSS box shadows are only drawn outside their element.
+     pub fn paint_rounded_cutout_start(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) {
+-        self.insert_rounded_clip(bounds, corner_radii, false, true);
++        self.insert_rounded_clip(bounds, corner_radii, false, true, false);
+     }
+ 
+     /// Ends the cutout started by [`Self::paint_rounded_cutout_start`].
+     pub fn paint_rounded_cutout_end(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) {
+-        self.insert_rounded_clip(bounds, corner_radii, true, true);
++        self.insert_rounded_clip(bounds, corner_radii, true, true, false);
+     }
+ 
+     fn insert_rounded_clip(
+@@ -5616,12 +5626,14 @@ impl Window {
+         corner_radii: Corners<Pixels>,
+         end: bool,
+         cutout: bool,
++        circular: bool,
+     ) {
+         self.invalidator.debug_assert_paint();
+         let clip = RoundedClip {
+             order: 0,
+             end,
+             cutout,
++            circular,
+             bounds: self.snap_bounds(bounds),
+             content_mask: self.snapped_content_mask(),
+             corner_radii: corner_radii.scale(self.scale_factor()),
+diff --git a/crates/gpui_platform_apple/src/metal_renderer.rs b/crates/gpui_platform_apple/src/metal_renderer.rs
+index a16a6bc..fd6b417 100644
+--- a/crates/gpui_platform_apple/src/metal_renderer.rs
++++ b/crates/gpui_platform_apple/src/metal_renderer.rs
+@@ -1987,6 +1987,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: false,
++            circular: false,
+             bounds: panel,
+             content_mask: ContentMask { bounds: panel },
+             corner_radii: gpui::Corners::all(ScaledPixels(16.0)),
+@@ -2030,6 +2031,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: false,
++            circular: false,
+             bounds,
+             content_mask: ContentMask { bounds },
+             corner_radii: gpui::Corners::all(ScaledPixels(12.0)),
+@@ -2090,6 +2092,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: true,
++            circular: false,
+             bounds: panel,
+             content_mask: ContentMask { bounds: everything },
+             corner_radii: gpui::Corners::all(ScaledPixels(16.0)),
+@@ -2135,6 +2138,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: false,
++            circular: false,
+             bounds,
+             content_mask: ContentMask { bounds },
+             corner_radii: gpui::Corners::all(ScaledPixels(16.0)),
+diff --git a/crates/gpui_renderer_wgpu/src/blur.wgsl b/crates/gpui_renderer_wgpu/src/blur.wgsl
+index 7090652..da9f5e6 100644
+--- a/crates/gpui_renderer_wgpu/src/blur.wgsl
++++ b/crates/gpui_renderer_wgpu/src/blur.wgsl
+@@ -17,7 +17,8 @@ struct BlurParams {
+     shift: vec2<f32>,
+     // How far in from the left edge the blur grows to full strength, or zero.
+     fade_left: f32,
+-    _pad: f32,
++    // Nonzero for circular corners rather than squircles.
++    circular: f32,
+ }
+ 
+ @group(0) @binding(0) var source: texture_2d<f32>;
+@@ -91,8 +92,22 @@ fn rounded_distance(point: vec2<f32>, origin: vec2<f32>, size: vec2<f32>, radii:
+     }
+     let limit = min(half_size.x, half_size.y);
+     radius = min(radius, limit);
++    var exponent = 2.0;
++    if (radius > 0.0 && radius < limit && params.circular == 0.0) {
++        let s = saturate((limit - radius) * 2.0 / limit);
++        radius = min(radius * mix(1.0, 2.0, s), limit);
++        exponent = mix(2.0, 4.0, s);
++    }
+     let q = abs(p) - half_size + radius;
+-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
++    let outside = max(q, vec2<f32>(0.0));
++    let reach = max(outside.x, outside.y);
++    if (exponent <= 2.0 || reach <= 0.0) {
++        return length(outside) + min(max(q.x, q.y), 0.0) - radius;
++    }
++    let unit = max(outside / reach, vec2<f32>(1e-4));
++    let sum = pow(unit.x, exponent) + pow(unit.y, exponent);
++    let slope = length(pow(unit, vec2<f32>(exponent - 1.0))) / pow(sum, (exponent - 1.0) / exponent);
++    return (reach * pow(sum, 1.0 / exponent) - radius) / slope + min(max(q.x, q.y), 0.0);
+ }
+ 
+ fn coverage_of(position: vec2<f32>) -> f32 {
+diff --git a/crates/gpui_renderer_wgpu/src/shaders.wgsl b/crates/gpui_renderer_wgpu/src/shaders.wgsl
+index 7838295..b134366 100644
+--- a/crates/gpui_renderer_wgpu/src/shaders.wgsl
++++ b/crates/gpui_renderer_wgpu/src/shaders.wgsl
+@@ -360,10 +360,33 @@ fn quad_sdf(point: vec2<f32>, bounds: Bounds, corner_radii: Corners) -> f32 {
+     let half_size = bounds.size / 2.0;
+     let center = bounds.origin + half_size;
+     let center_to_point = point - center;
+-    let corner_radius = pick_corner_radius(center_to_point, corner_radii);
++    let shape = corner_shape(pick_corner_radius(center_to_point, corner_radii), half_size);
+     let corner_to_point = abs(center_to_point) - half_size;
+-    let corner_center_to_point = corner_to_point + corner_radius;
+-    return quad_sdf_impl(corner_center_to_point, corner_radius);
++    let corner_center_to_point = corner_to_point + shape.x;
++    return squircle_sdf(corner_center_to_point, shape.x, shape.y);
++}
++
++// Effective radius and exponent of a corner: 2x wider superellipse, easing back to a circle for pills.
++fn corner_shape(radius: f32, half_size: vec2<f32>) -> vec2<f32> {
++    let limit = min(half_size.x, half_size.y);
++    if (radius <= 0.0 || radius >= limit) {
++        return vec2<f32>(max(radius, 0.0), 2.0);
++    }
++    let s = saturate((limit - radius) * 2.0 / limit);
++    return vec2<f32>(min(radius * mix(1.0, 2.0, s), limit), mix(2.0, 4.0, s));
++}
++
++fn squircle_sdf(corner_center_to_point: vec2<f32>, corner_radius: f32, exponent: f32) -> f32 {
++    let outside = max(vec2<f32>(0.0), corner_center_to_point);
++    let reach = max(outside.x, outside.y);
++    if (corner_radius == 0.0 || exponent <= 2.0 || reach <= 0.0) {
++        return quad_sdf_impl(corner_center_to_point, corner_radius);
++    }
++    let unit = max(outside / reach, vec2<f32>(1e-4));
++    let sum = pow(unit.x, exponent) + pow(unit.y, exponent);
++    let norm = reach * pow(sum, 1.0 / exponent);
++    let slope = length(pow(unit, vec2<f32>(exponent - 1.0))) / pow(sum, (exponent - 1.0) / exponent);
++    return (norm - corner_radius) / slope + min(0.0, max(corner_center_to_point.x, corner_center_to_point.y));
+ }
+ 
+ fn quad_sdf_impl(corner_center_to_point: vec2<f32>, corner_radius: f32) -> f32 {
+@@ -622,7 +645,9 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
+     let antialias_threshold = 0.5;
+ 
+     // Radius of the nearest corner
+-    let corner_radius = pick_corner_radius(center_to_point, quad.corner_radii);
++    let picked_radius = pick_corner_radius(center_to_point, quad.corner_radii);
++    let shape = select(corner_shape(picked_radius, half_size), vec2<f32>(picked_radius, 2.0), quad.background.pad == 1u);
++    let corner_radius = shape.x;
+ 
+     // Width of the nearest borders
+     let border = vec2<f32>(
+@@ -680,7 +705,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
+ 
+     // Signed distance of the point to the outside edge of the quad's border. It
+     // is positive outside this edge, and negative inside.
+-    let outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
++    let outer_sdf = squircle_sdf(corner_center_to_point, corner_radius, shape.y);
+ 
+     // Approximate signed distance of the point to the inside edge of the quad's
+     // border. It is negative outside this edge (within the border), and
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_blur.rs b/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
+index ba80554..7daac91 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
+@@ -18,7 +18,7 @@ struct BlurParams {
+     clip: [f32; 4],
+     shift: [f32; 2],
+     fade_left: f32,
+-    _pad: f32,
++    circular: f32,
+ }
+ 
+ struct Target {
+@@ -408,7 +408,7 @@ impl BlurRenderer {
+             clip,
+             shift: [0.0; 2],
+             fade_left: blur.fade_left.0,
+-            _pad: 0.0,
++            circular: 0.0,
+         };
+ 
+         let mut passes = Vec::new();
+@@ -552,7 +552,7 @@ impl BlurRenderer {
+                     clip: [0.0, 0.0, 1.0, 1.0],
+                     shift: [corner.x as f32 - (i as u32 * slot) as f32, corner.y as f32],
+                     fade_left: 0.0,
+-                    _pad: 0.0,
++                    circular: if clip.circular { 1.0 } else { 0.0 },
+                 });
+                 (corner, offset)
+             })
+@@ -613,7 +613,7 @@ impl BlurRenderer {
+             clip: [0.0, 0.0, 1.0, 1.0],
+             shift: [0.0; 2],
+             fade_left: 0.0,
+-            _pad: 0.0,
++            circular: 0.0,
+         });
+         self.upload(device, queue);
+         let bind_group = self.bind_group(device, &self.targets.as_ref().unwrap().scene.view);
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+index d7413d2..788ce71 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -3267,6 +3267,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: false,
++            circular: false,
+             bounds: panel,
+             content_mask: ContentMask { bounds: panel },
+             corner_radii: Corners::all(ScaledPixels(16.0)),
+@@ -3304,6 +3305,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: false,
++            circular: false,
+             bounds: panel,
+             content_mask: ContentMask { bounds: panel },
+             corner_radii: Corners::all(ScaledPixels(16.0)),
+@@ -3354,6 +3356,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: false,
++            circular: false,
+             bounds,
+             content_mask: ContentMask { bounds },
+             corner_radii: Corners::all(ScaledPixels(12.0)),
+@@ -3421,6 +3424,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: true,
++            circular: false,
+             bounds: panel,
+             content_mask: ContentMask { bounds: everything },
+             corner_radii: Corners::all(ScaledPixels(16.0)),
+@@ -3467,6 +3471,7 @@ mod tests {
+             order: 0,
+             end,
+             cutout: false,
++            circular: false,
+             bounds,
+             content_mask: ContentMask { bounds },
+             corner_radii: Corners::all(ScaledPixels(16.0)),

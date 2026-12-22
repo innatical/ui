@@ -1,0 +1,361 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innui <innui@localhost>
+Date: Mon, 21 Dec 2026 16:54:07 -0800
+Subject: [PATCH] Smooth wheel scrolling and add touchpad flings on Linux
+
+Wheel notches glide over a few frames instead of jumping. On Linux, where the compositor sends no momentum of its own, a touchpad scroll that ends while still moving keeps going and slows to a stop. Wayland now reports when the fingers lift.
+---
+ crates/gpui/src/gestures.rs                   |  14 +-
+ crates/gpui/src/window.rs                     | 175 +++++++++++++++++-
+ .../src/linux/wayland/client.rs               |  39 +++-
+ 3 files changed, 211 insertions(+), 17 deletions(-)
+
+diff --git a/crates/gpui/src/gestures.rs b/crates/gpui/src/gestures.rs
+index 24062d2..d688fdd 100644
+--- a/crates/gpui/src/gestures.rs
++++ b/crates/gpui/src/gestures.rs
+@@ -494,13 +494,13 @@ impl PlatformGestures for NullPlatformGestures {}
+ 
+ /// Ceiling on recognized fling velocity, in pixels per second (matches
+ /// Flutter's `kMaxFlingVelocity`).
+-const MAX_FLING_VELOCITY: f32 = 8000.;
++pub(crate) const MAX_FLING_VELOCITY: f32 = 8000.;
+ 
+ /// Momentum below this speed, in pixels per second, is imperceptible. The
+ /// exponential model, which never mathematically stops, treats reaching this
+ /// speed as the end of the fling. (The friction spline has a finite duration
+ /// of its own.)
+-const MOMENTUM_STOP_VELOCITY: f32 = 10.;
++pub(crate) const MOMENTUM_STOP_VELOCITY: f32 = 10.;
+ 
+ /// How far back the release-velocity estimate looks. Samples older than this
+ /// reflect an earlier part of the gesture, not the speed at release.
+@@ -510,7 +510,7 @@ const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
+ /// anything before the pause describes an earlier motion, not the release
+ /// (Flutter's `kAssumePointerMoveStoppedMilliseconds`). Touch hardware
+ /// reports movement every 8–16ms while the finger is in motion.
+-const VELOCITY_ASSUME_STOPPED_GAP: Duration = Duration::from_millis(40);
++pub(crate) const VELOCITY_ASSUME_STOPPED_GAP: Duration = Duration::from_millis(40);
+ 
+ const VELOCITY_MAX_SAMPLES: usize = 20;
+ 
+@@ -1083,19 +1083,19 @@ fn scroll_event(
+ 
+ /// Estimates the velocity a touch had at its newest sample.
+ #[derive(Default)]
+-struct VelocityTracker {
++pub(crate) struct VelocityTracker {
+     samples: VecDeque<(Instant, Point<Pixels>)>,
+ }
+ 
+ impl VelocityTracker {
+-    fn push(&mut self, time: Instant, position: Point<Pixels>) {
++    pub(crate) fn push(&mut self, time: Instant, position: Point<Pixels>) {
+         self.samples.push_back((time, position));
+         while self.samples.len() > VELOCITY_MAX_SAMPLES {
+             self.samples.pop_front();
+         }
+     }
+ 
+-    fn latest_sample_time(&self) -> Option<Instant> {
++    pub(crate) fn latest_sample_time(&self) -> Option<Instant> {
+         self.samples.back().map(|(time, _)| *time)
+     }
+ 
+@@ -1107,7 +1107,7 @@ impl VelocityTracker {
+     /// endpoint difference over the same window would report the window's
+     /// *average* speed, which for a flick — still accelerating at lift-off —
+     /// is roughly half the speed the finger actually had at release.
+-    fn velocity(&self) -> Point<f32> {
++    pub(crate) fn velocity(&self) -> Point<f32> {
+         let Some((newest_time, _)) = self.samples.back() else {
+             return Point::default();
+         };
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 1e993e6..ea2b037 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -28,7 +28,10 @@ use crate::{
+     WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
+ };
+ 
+-use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
++use crate::gestures::{
++    GestureTuning, MAX_FLING_VELOCITY, MOMENTUM_STOP_VELOCITY, RecognizedTouchGesture,
++    TouchGestureRecognizer, VELOCITY_ASSUME_STOPPED_GAP, VelocityTracker,
++};
+ use crate::interactive::TouchEvent;
+ use anyhow::{Context as _, Result, anyhow};
+ use derive_more::{Deref, DerefMut};
+@@ -1556,6 +1559,8 @@ pub struct Window {
+     pub(crate) next_tooltip_id: TooltipId,
+     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
++    wheel_glide: Option<WheelGlide>,
++    scroll_momentum: ScrollMomentum,
+     pub(crate) dirty_views: FxHashSet<EntityId>,
+     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
+     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
+@@ -2755,6 +2760,8 @@ impl Window {
+             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame_callbacks,
++            wheel_glide: None,
++            scroll_momentum: ScrollMomentum::default(),
+             next_hitbox_id: HitboxId(0),
+             native_views: Vec::new(),
+             next_native_view_id: 0,
+@@ -2824,6 +2831,31 @@ impl Window {
+     }
+ }
+ 
++struct WheelGlide {
++    remaining: Point<Pixels>,
++    position: Point<Pixels>,
++    modifiers: Modifiers,
++    source: crate::ScrollSource,
++    at: Instant,
++}
++
++#[derive(Default)]
++struct ScrollMomentum {
++    tracker: VelocityTracker,
++    travelled: Point<Pixels>,
++    fling: Option<Fling>,
++}
++
++struct Fling {
++    velocity: Point<f32>,
++    position: Point<Pixels>,
++    modifiers: Modifiers,
++    at: Instant,
++}
++
++const FLING_DECAY_SECONDS: f32 = 0.45;
++const FLING_MIN_VELOCITY: f32 = 100.;
++
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ #[expect(missing_docs)]
+ pub struct DispatchEventResult {
+@@ -6600,9 +6632,150 @@ impl Window {
+             .unwrap_or_else(|| action.name().to_string())
+     }
+ 
++    fn glide_wheel(&mut self, wheel: &crate::ScrollEvent, cx: &mut App) {
++        let delta = wheel.delta.pixel_delta(self.line_height());
++        let now = cx.background_executor().now();
++        self.mouse_position = wheel.position;
++        self.modifiers = wheel.modifiers;
++        let idle = self.wheel_glide.is_none();
++        let glide = self.wheel_glide.get_or_insert(WheelGlide {
++            remaining: Point::default(),
++            position: wheel.position,
++            modifiers: wheel.modifiers,
++            source: wheel.source,
++            at: now - Duration::from_millis(16),
++        });
++        let carry = |left: Pixels, add: Pixels| {
++            if f32::from(left) * f32::from(add) < 0.0 { add } else { left + add }
++        };
++        glide.remaining = point(carry(glide.remaining.x, delta.x), carry(glide.remaining.y, delta.y));
++        glide.position = wheel.position;
++        glide.modifiers = wheel.modifiers;
++        if idle {
++            self.step_wheel_glide(cx);
++        }
++    }
++
++    fn step_wheel_glide(&mut self, cx: &mut App) {
++        let now = cx.background_executor().now();
++        let Some(glide) = self.wheel_glide.as_mut() else {
++            return;
++        };
++        let elapsed = now.saturating_duration_since(glide.at).as_secs_f32().min(0.1);
++        glide.at = now;
++        let take = 1.0 - (-elapsed / 0.06).exp();
++        let left = glide.remaining;
++        let mut step = point(left.x * take, left.y * take);
++        let rest = point(left.x - step.x, left.y - step.y);
++        if f32::from(rest.x).abs() < 0.5 && f32::from(rest.y).abs() < 0.5 {
++            step = left;
++        }
++        glide.remaining = point(left.x - step.x, left.y - step.y);
++        let event = crate::ScrollEvent {
++            position: glide.position,
++            delta: crate::ScrollDelta::Pixels(step),
++            modifiers: glide.modifiers,
++            touch_phase: crate::TouchPhase::Moved,
++            source: glide.source,
++        };
++        if glide.remaining == Point::default() {
++            self.wheel_glide = None;
++        } else {
++            self.on_next_frame(|window, cx| window.step_wheel_glide(cx));
++        }
++        self.deliver_event(PlatformInput::Scroll(event), cx);
++    }
++
++    fn track_pointer_scroll(&mut self, scroll: &crate::ScrollEvent, cx: &mut App) {
++        let now = cx.background_executor().now();
++        let momentum = &mut self.scroll_momentum;
++        let delta = scroll.delta.pixel_delta(px(0.));
++        if delta != Point::default() {
++            momentum.travelled = point(momentum.travelled.x + delta.x, momentum.travelled.y + delta.y);
++            momentum.tracker.push(now, momentum.travelled);
++        }
++        if scroll.touch_phase != crate::TouchPhase::Ended {
++            return;
++        }
++        let fresh = momentum
++            .tracker
++            .latest_sample_time()
++            .is_some_and(|at| now.saturating_duration_since(at) <= VELOCITY_ASSUME_STOPPED_GAP);
++        let velocity = momentum.tracker.velocity();
++        momentum.tracker = VelocityTracker::default();
++        momentum.travelled = Point::default();
++        // macOS and the web deliver their own momentum after the fingers lift.
++        if !cfg!(any(target_os = "linux", target_os = "freebsd")) || !fresh || cx.reduce_motion() {
++            return;
++        }
++        let speed = velocity.x.hypot(velocity.y);
++        if speed < FLING_MIN_VELOCITY {
++            return;
++        }
++        let scale = speed.min(MAX_FLING_VELOCITY) / speed;
++        momentum.fling = Some(Fling {
++            velocity: point(velocity.x * scale, velocity.y * scale),
++            position: scroll.position,
++            modifiers: scroll.modifiers,
++            at: now,
++        });
++        self.on_next_frame(|window, cx| window.step_scroll_fling(cx));
++    }
++
++    fn step_scroll_fling(&mut self, cx: &mut App) {
++        let now = cx.background_executor().now();
++        let Some(fling) = self.scroll_momentum.fling.as_mut() else {
++            return;
++        };
++        let elapsed = now.saturating_duration_since(fling.at).as_secs_f32().min(0.05);
++        fling.at = now;
++        let decay = (-elapsed / FLING_DECAY_SECONDS).exp();
++        let travel = FLING_DECAY_SECONDS * (1.0 - decay);
++        let step = point(px(fling.velocity.x * travel), px(fling.velocity.y * travel));
++        fling.velocity = point(fling.velocity.x * decay, fling.velocity.y * decay);
++        let event = crate::ScrollEvent {
++            position: fling.position,
++            delta: crate::ScrollDelta::Pixels(step),
++            modifiers: fling.modifiers,
++            touch_phase: crate::TouchPhase::Moved,
++            source: crate::ScrollSource::Pointer,
++        };
++        if fling.velocity.x.hypot(fling.velocity.y) < MOMENTUM_STOP_VELOCITY {
++            self.scroll_momentum.fling = None;
++        } else {
++            self.on_next_frame(|window, cx| window.step_scroll_fling(cx));
++        }
++        self.deliver_event(PlatformInput::Scroll(event), cx);
++    }
++
+     /// Dispatch a mouse, keyboard, or touch event on the window.
+     #[profiling::function]
+     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
++        match &event {
++            PlatformInput::Scroll(scroll) => {
++                self.scroll_momentum.fling = None;
++                if !scroll.delta.precise() {
++                    if !cx.reduce_motion() {
++                        self.glide_wheel(scroll, cx);
++                        return DispatchEventResult::default();
++                    }
++                } else {
++                    self.wheel_glide = None;
++                    if scroll.source == crate::ScrollSource::Pointer {
++                        self.track_pointer_scroll(scroll, cx);
++                    }
++                }
++            }
++            PlatformInput::MouseDown(_) | PlatformInput::Touch(_) => {
++                self.scroll_momentum.fling = None;
++                self.wheel_glide = None;
++            }
++            _ => {}
++        }
++        self.deliver_event(event, cx)
++    }
++
++    fn deliver_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+         #[cfg(feature = "profiler")]
+         self.window_profiler.begin_input(event.kind_name());
+         let update_count_before = self.invalidator.update_count();
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 8b509e8..6eef191 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -402,6 +402,7 @@ pub(crate) struct WaylandClientState {
+     vertical_modifier: f32,
+     horizontal_modifier: f32,
+     scroll_event_received: bool,
++    scroll_stopped: bool,
+     enter_token: Option<()>,
+     button_pressed: Option<MouseButton>,
+     mouse_focused_window: Option<WaylandWindowStatePtr>,
+@@ -1119,6 +1120,7 @@ impl WaylandConnection {
+             },
+             capslock: Capslock { on: false },
+             scroll_event_received: false,
++            scroll_stopped: false,
+             axis_source: AxisSource::Wheel,
+             mouse_location: None,
+             continuous_scroll_delta: None,
+@@ -2720,22 +2722,41 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                     _ => unreachable!(),
+                 }
+             }
++            wl_pointer::Event::AxisStop { .. } => {
++                if state.axis_source == AxisSource::Finger {
++                    state.scroll_event_received = true;
++                    state.scroll_stopped = true;
++                }
++            }
+             wl_pointer::Event::Frame => {
+                 if state.scroll_event_received {
+                     state.scroll_event_received = false;
++                    let stopped = std::mem::take(&mut state.scroll_stopped);
+                     let continuous = state.continuous_scroll_delta.take();
+                     let discrete = state.discrete_scroll_delta.take();
+-                    if let Some(continuous) = continuous {
++                    if continuous.is_some() || stopped {
+                         if let Some(window) = state.mouse_focused_window.clone() {
+-                            let input = PlatformInput::Scroll(ScrollEvent {
+-                                position: state.mouse_location.unwrap(),
+-                                delta: ScrollDelta::Pixels(continuous),
+-                                modifiers: state.modifiers,
+-                                touch_phase: TouchPhase::Moved,
+-                                source: ScrollSource::Pointer,
+-                            });
++                            let position = state.mouse_location.unwrap();
++                            let modifiers = state.modifiers;
+                             drop(state);
+-                            window.handle_input(input);
++                            if let Some(continuous) = continuous {
++                                window.handle_input(PlatformInput::Scroll(ScrollEvent {
++                                    position,
++                                    delta: ScrollDelta::Pixels(continuous),
++                                    modifiers,
++                                    touch_phase: TouchPhase::Moved,
++                                    source: ScrollSource::Pointer,
++                                }));
++                            }
++                            if stopped {
++                                window.handle_input(PlatformInput::Scroll(ScrollEvent {
++                                    position,
++                                    delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
++                                    modifiers,
++                                    touch_phase: TouchPhase::Ended,
++                                    source: ScrollSource::Pointer,
++                                }));
++                            }
+                         }
+                     } else if let Some(discrete) = discrete
+                         && let Some(window) = state.mouse_focused_window.clone()

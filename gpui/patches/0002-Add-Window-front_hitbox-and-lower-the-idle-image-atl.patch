@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innui <innui@localhost>
+Date: Mon, 21 Dec 2026 16:54:09 -0800
+Subject: [PATCH] Add Window::front_hitbox and lower the idle image atlas
+ budget
+
+front_hitbox returns the frontmost hitbox under the mouse. Inactive image atlases now keep up to 16 MiB instead of 64 MiB.
+---
+ crates/gpui/src/window.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index ea2b037..1c56653 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1228,7 +1228,7 @@ impl Frame {
+     }
+ }
+ 
+-const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
++const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 16 * 1024 * 1024;
+ 
+ struct ResidentImageTile {
+     texture_id: AtlasTextureId,
+@@ -4177,6 +4177,11 @@ impl Window {
+         self.captured_hitbox
+     }
+ 
++    /// Returns the frontmost hitbox under the mouse, if any.
++    pub fn front_hitbox(&self) -> Option<HitboxId> {
++        self.mouse_hit_test.ids.first().copied()
++    }
++
+     /// Captures the current long press for the given entity.
+     ///
+     /// The capture is released when the gesture ends or is cancelled, or when

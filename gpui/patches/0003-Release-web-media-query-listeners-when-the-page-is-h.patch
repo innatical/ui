@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innui <innui@localhost>
+Date: Mon, 21 Dec 2026 16:55:05 -0800
+Subject: [PATCH] Release web media query listeners when the page is hidden
+
+Safari keeps MediaQueryList listeners alive past navigation, and wasm never runs Drop on unload, so the appearance listener is now held separately and released on pagehide.
+---
+ crates/gpui_platform_web/src/events.rs | 17 ++++++++++++++++-
+ crates/gpui_platform_web/src/window.rs |  9 +++++++++
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui_platform_web/src/events.rs b/crates/gpui_platform_web/src/events.rs
+index bec38cc..2f5dabb 100644
+--- a/crates/gpui_platform_web/src/events.rs
++++ b/crates/gpui_platform_web/src/events.rs
+@@ -171,13 +171,28 @@ impl WebWindowInner {
+         ];
+         handles.extend(self.register_selection_change());
+         handles.extend(self.register_visibility_change());
+-        handles.extend(self.register_appearance_change());
++        *self.appearance_handle.borrow_mut() = self.register_appearance_change();
++        handles.push(self.register_page_hide());
+         handles.extend(self.register_fullscreen_change());
+         handles.extend(self.register_viewport_changes());
+ 
+         WebEventListeners { _handles: handles }
+     }
+ 
++    fn register_page_hide(self: &Rc<Self>) -> EventListenerHandle {
++        let this = Rc::clone(self);
++        let target: web_sys::EventTarget = self.browser_window.clone().into();
++        EventListenerHandle::add(&target, "pagehide", move |event: JsValue| {
++            let persisted = js_sys::Reflect::get(&event, &"persisted".into())
++                .ok()
++                .and_then(|value| value.as_bool())
++                .unwrap_or(false);
++            if !persisted {
++                this.release_media_queries();
++            }
++        })
++    }
++
+     fn register_viewport_changes(self: &Rc<Self>) -> Vec<EventListenerHandle> {
+         let mut targets: Vec<web_sys::EventTarget> = vec![self.browser_window.clone().into()];
+         if let Some(viewport) = self.browser_window.visual_viewport() {
+diff --git a/crates/gpui_platform_web/src/window.rs b/crates/gpui_platform_web/src/window.rs
+index 01b0374..e3a597c 100644
+--- a/crates/gpui_platform_web/src/window.rs
++++ b/crates/gpui_platform_web/src/window.rs
+@@ -86,6 +86,7 @@ pub(crate) struct WebWindowInner {
+     /// flickers the keyboard and drags the caret around.
+     pub(crate) touch_tap_candidate: Cell<Option<(i32, Point<Pixels>)>>,
+     mql_handle: RefCell<Option<MqlHandle>>,
++    pub(crate) appearance_handle: RefCell<Option<EventListenerHandle>>,
+     pending_physical_size: Cell<Option<(u32, u32)>>,
+     raf_id: Cell<Option<i32>>,
+     raf_function: RefCell<Option<js_sys::Function>>,
+@@ -226,6 +227,7 @@ impl WebWindow {
+             gesture_start_visual_viewport_height: Cell::new(0.0),
+             touch_tap_candidate: Cell::new(None),
+             mql_handle: RefCell::new(None),
++            appearance_handle: RefCell::new(None),
+             pending_physical_size: Cell::new(None),
+             raf_id: Cell::new(None),
+             raf_function: RefCell::new(None),
+@@ -578,6 +580,12 @@ impl WebWindowInner {
+         Some(result)
+     }
+ 
++    // Safari keeps MediaQueryList listeners alive past navigation, and wasm never runs Drop on unload.
++    pub(crate) fn release_media_queries(&self) {
++        self.mql_handle.borrow_mut().take();
++        self.appearance_handle.borrow_mut().take();
++    }
++
+     pub(crate) fn register_appearance_change(self: &Rc<Self>) -> Option<EventListenerHandle> {
+         let mql = self
+             .browser_window
+@@ -624,6 +632,7 @@ impl Drop for WebWindow {
+         // stored inside the inner itself, forming a reference cycle; take it
+         // out so the inner can actually be freed.
+         self.inner.mql_handle.borrow_mut().take();
++        self.inner.appearance_handle.borrow_mut().take();
+ 
+         let canvas: &web_sys::Element = self.inner.canvas.as_ref();
+         canvas.remove();

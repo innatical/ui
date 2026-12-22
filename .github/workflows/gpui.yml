@@ -1,0 +1,19 @@
+name: gpui
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml, gpui/patches/**, scripts/gpui.sh, scripts/gpui-tag.sh]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: tag
+        run: echo "tag=$(sh scripts/gpui-tag.sh)" >> "$GITHUB_OUTPUT"
+      - run: echo "Point [patch.crates-io] at tag ${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
