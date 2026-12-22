@@ -15,5 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: tag
-        run: echo "tag=$(sh scripts/gpui-tag.sh)" >> "$GITHUB_OUTPUT"
+        run: |
+          tag=$(sh scripts/gpui-tag.sh)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - run: echo "Point [patch.crates-io] at tag ${{ steps.tag.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"

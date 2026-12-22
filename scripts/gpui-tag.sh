@@ -11,6 +11,12 @@ echo "$tag"
 if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
     exit 0
 fi
-commit=$(git -C .gpui -c user.name=innui -c user.email=innui@localhost commit-tree "HEAD^{tree}" -m "gpui $version with the patches in gpui/patches")
+# Without gpui's own .github: its workflows would run here, and CI tokens can't push workflow files.
+index=$(mktemp)
+GIT_INDEX_FILE=$index git -C .gpui read-tree HEAD
+GIT_INDEX_FILE=$index git -C .gpui rm -r -q --cached .github
+tree=$(GIT_INDEX_FILE=$index git -C .gpui write-tree)
+rm -f "$index"
+commit=$(git -C .gpui -c user.name=innui -c user.email=innui@localhost commit-tree "$tree" -m "gpui $version with the patches in gpui/patches")
 git fetch -q .gpui "$commit"
 git push -q origin "$commit:refs/tags/$tag"
