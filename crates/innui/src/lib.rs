@@ -73,7 +73,10 @@ pub fn copy_shortcut(key: &str) -> String {
     }
 }
 
-const ASSETS: &[(&str, &[u8])] = &[("icons/logo.svg", include_bytes!("../assets/icons/logo.svg"))];
+const ASSETS: &[(&str, &[u8])] = &[
+    ("icons/logo.svg", include_bytes!("../assets/icons/logo.svg")),
+    ("icons/caps-lock.svg", include_bytes!("../assets/icons/caps-lock.svg")),
+];
 
 /// Serves Font Awesome icons at `icons/fa/<name>.svg` from the list innui-icons generates, then the app's
 /// own files, then the kit's.

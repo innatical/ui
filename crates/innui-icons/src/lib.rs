@@ -24,7 +24,7 @@ use std::{
 pub const VERSION: &str = "7.3.1";
 
 /// The icons innui's own widgets draw, which every app gets.
-pub const KIT: &[&str] = &["check", "chevron-down", "triangle-exclamation"];
+pub const KIT: &[&str] = &["check", "chevron-down", "eye", "eye-slash", "triangle-exclamation"];
 
 const TOKEN: &str = "FONTAWESOME_PACKAGE_TOKEN";
 

@@ -6,7 +6,7 @@ use gpui::{
     IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     PaintQuad, ParentElement, Pixels, Point, Render, SharedString, Style, Styled, TextRun,
     UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
-    relative, size,
+    relative, size, svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -107,6 +107,7 @@ pub struct TextInput {
     value: String,
     placeholder: SharedString,
     secret: bool,
+    revealable: bool,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -137,6 +138,7 @@ impl TextInput {
             value: String::new(),
             placeholder: SharedString::default(),
             secret: false,
+            revealable: false,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -208,11 +210,14 @@ impl TextInput {
         self
     }
 
+    /// Hides what's typed as dots, with a button to show it.
     pub fn secret(mut self) -> Self {
         self.secret = true;
+        self.revealable = true;
         self
     }
 
+    /// Hides or shows what's typed. Fields made with [`secret`](Self::secret) keep their button either way.
     pub fn set_secret(&mut self, secret: bool, cx: &mut Context<Self>) {
         if self.secret != secret {
             self.secret = secret;
@@ -255,6 +260,7 @@ impl TextInput {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.set_value("", cx);
+        self.set_secret(self.revealable, cx);
     }
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
@@ -1204,12 +1210,47 @@ impl Render for TextInput {
         let focused = self.focus.is_focused(window);
         let multiline = self.multiline();
         let line = 20.;
+        let caps = (focused && !self.disabled && window.capslock().on).then(|| {
+            svg()
+                .path("icons/caps-lock.svg")
+                .size(px(14.))
+                .flex_none()
+                .text_color(theme.mist)
+        });
+        let reveal = self.revealable.then(|| {
+            div()
+                .id("reveal")
+                .debug_selector(|| "reveal".into())
+                .flex()
+                .flex_none()
+                .size(px(28.))
+                .mr(px(-8.))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor(CursorStyle::Arrow)
+                .child(
+                    icon(if self.secret { "eye" } else { "eye-slash" })
+                        .size(px(14.))
+                        .text_color(theme.mist),
+                )
+                .when(!self.disabled, |el| {
+                    el.cursor_pointer()
+                        .hover(move |s| s.bg(theme.raised))
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.set_secret(!this.secret, cx)))
+                })
+        });
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .tab_stop(true)
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key))
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_left))
@@ -1293,5 +1334,88 @@ impl Render for TextInput {
                 )
             })
             .child(div().flex_1().min_w_0().child(Field { input: cx.entity() }))
+            .when_some(caps, |el, caps| {
+                if multiline {
+                    el.relative().child(
+                        div()
+                            .absolute()
+                            .top(px(6.))
+                            .right(px(6.))
+                            .p(px(3.))
+                            .rounded_full()
+                            .bg(theme.raised)
+                            .debug_selector(|| "caps-lock".into())
+                            .child(caps),
+                    )
+                } else {
+                    el.child(div().flex_none().debug_selector(|| "caps-lock".into()).child(caps))
+                }
+            })
+            .children(reveal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn open(cx: &mut TestAppContext, make: fn(TextInput) -> TextInput) -> (Entity<TextInput>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            bind(cx);
+            cx.set_global(Theme::new(crate::Accent::INNDIGO, true));
+        });
+        let (input, cx) = cx.add_window_view(|_, cx| make(TextInput::new(cx)));
+        input.update_in(cx, |input, window, cx| {
+            input.set_value("hunter2", cx);
+            window.focus(&input.focus, cx);
+        });
+        cx.run_until_parked();
+        (input, cx)
+    }
+
+    #[gpui::test]
+    fn the_eye_shows_and_hides_a_secret_without_taking_focus(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx, |i| i.secret());
+        assert!(!input.read_with(cx, |i, _| i.display()).contains("hunter2"));
+
+        let eye = cx.debug_bounds("reveal").unwrap().center();
+        cx.simulate_click(eye, Modifiers::none());
+        assert_eq!(input.read_with(cx, |i, _| i.display()), "hunter2");
+        input.update_in(cx, |i, window, _| {
+            assert!(i.focus.is_focused(window));
+            assert!(!i.selecting);
+            assert_eq!(i.selected, 7..7);
+        });
+
+        cx.simulate_click(eye, Modifiers::none());
+        assert!(!input.read_with(cx, |i, _| i.display()).contains("hunter2"));
+    }
+
+    #[gpui::test]
+    fn clearing_a_shown_secret_hides_it_again(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx, |i| i.secret());
+        input.update(cx, |i, cx| {
+            i.set_secret(false, cx);
+            i.clear(cx);
+        });
+        assert!(input.read_with(cx, |i, _| i.secret));
+        input.update(cx, |i, cx| i.set_secret(false, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("reveal").is_some());
+    }
+
+    #[gpui::test]
+    fn caps_lock_shows_in_the_focused_field(cx: &mut TestAppContext) {
+        for make in [|i: TextInput| i, |i: TextInput| i.secret(), |i: TextInput| i.rows(4)] {
+            let (_, cx) = open(cx, make);
+            assert!(cx.debug_bounds("caps-lock").is_none());
+            cx.simulate_capslock_change(true);
+            assert!(cx.debug_bounds("caps-lock").is_some());
+            cx.update(|window, cx| window.blur(cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("caps-lock").is_none());
+        }
     }
 }
