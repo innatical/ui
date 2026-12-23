@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "innui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -1538,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "innui-icons"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "tar",

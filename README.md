@@ -17,7 +17,7 @@ Cargo only applies `[patch]` at the top of a workspace, so every app patches GPU
 
 ```toml
 [dependencies]
-innui = { git = "https://github.com/innatical/ui", tag = "v0.2.0" }
+innui = { git = "https://github.com/innatical/ui", tag = "v0.3.0" }
 
 [patch.crates-io]
 gpui = { git = "https://github.com/innatical/ui", tag = "gpui-v0.3.0-7008ba16" }
@@ -71,6 +71,6 @@ Pro icons end up in the compiled app, so don't share build caches from builds th
 
 ## React
 
-Install it from GitHub with `bun add github:innatical/ui#v0.2.0`. Import `@innatical/ui/styles.css` after Tailwind in the app's stylesheet, and components by name, such as `@innatical/ui/button`. The package ships TypeScript source, and the app's Tailwind build picks up its classes.
+Install it from GitHub with `bun add github:innatical/ui#v0.3.0`. Import `@innatical/ui/styles.css` after Tailwind in the app's stylesheet, and components by name, such as `@innatical/ui/button`. The package ships TypeScript source, and the app's Tailwind build picks up its classes.
 
 Only components every site could use belong here. Anything one app needs stays in that app.
