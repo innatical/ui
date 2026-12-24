@@ -147,6 +147,7 @@ pub fn segment(
 ) -> gpui::Stateful<gpui::Div> {
     let foreground = theme.foreground;
     let primary = theme.primary;
+    let hover = theme.hover;
     div()
         .id(id)
         .px_3()
@@ -162,7 +163,7 @@ pub fn segment(
                 if on {
                     s.bg(primary.alpha(0.85))
                 } else {
-                    s.text_color(foreground).bg(foreground.alpha(0.05))
+                    s.text_color(foreground).bg(hover)
                 }
             })
         })
@@ -178,6 +179,7 @@ pub fn day_picker(
     const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let foreground = theme.foreground;
     let primary = theme.primary;
+    let (card, card_hover) = (theme.card, theme.card_hover);
     let mut row = div().id(id).flex().flex_wrap().gap_2();
     for (i, name) in NAMES.iter().enumerate() {
         let on = days & (1 << i) != 0;
@@ -194,7 +196,7 @@ pub fn day_picker(
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(on, |el| el.bg(primary).text_color(Color::WHITE))
                 .when(!on, |el| {
-                    el.bg(foreground.alpha(0.05)).text_color(theme.mist)
+                    el.bg(card).text_color(theme.mist)
                 })
                 .when(enabled, |el| {
                     el.cursor_pointer()
@@ -202,7 +204,7 @@ pub fn day_picker(
                             if on {
                                 s.bg(primary.alpha(0.85))
                             } else {
-                                s.bg(foreground.alpha(0.1)).text_color(foreground)
+                                s.bg(card_hover).text_color(foreground)
                             }
                         })
                         .on_click(move |_, window, cx| on_change(days ^ (1 << i), window, cx))

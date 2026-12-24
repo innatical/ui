@@ -1,6 +1,6 @@
 # innatical UI
 
-The design system shared by innaticalOS, its installer, innatical Games and our websites. It has three parts:
+The design system shared by innaticalOS, its installer, innatical Games and our websites. It has four parts:
 
 - `crates/innui` is the GPUI kit: the theme, buttons, text input, menus, dialogs, charts and the fonts.
 - `crates/innui-icons` builds the Font Awesome icons an app uses into it, Pro or Free.

@@ -53,6 +53,9 @@ pub struct Theme {
     pub line: Color,
     pub card_surface: Color,
     pub card: Color,
+    pub card_hover: Color,
+    /// A wash over things with no fill of their own.
+    pub hover: Color,
     pub field: Color,
     pub border: Color,
     /// The thin edge around app icons and the home screen's widgets.
@@ -109,7 +112,7 @@ impl Theme {
             background: base,
             raised: accent.color.mix_oklch(if dark { 22.0 } else { 10.0 }, base),
             line: accent.color.mix_oklch(if dark { 30.0 } else { 18.0 }, base),
-            outline: if dark { foreground.alpha(0.12) } else { accent.dark.alpha(0.1) },
+            outline: if dark { foreground.alpha(0.12) } else { accent.color.alpha(0.1) },
             card_surface: if dark {
                 accent.color.mix_oklch(8.0, accent.dark)
             } else {
@@ -118,10 +121,16 @@ impl Theme {
             card: if dark {
                 accent.color.mix_oklch(20.0, accent.dark)
             } else {
-                foreground.alpha(0.035)
+                accent.color.alpha(0.07)
             },
+            card_hover: if dark {
+                accent.color.mix_oklch(28.0, accent.dark)
+            } else {
+                accent.color.alpha(0.13)
+            },
+            hover: if dark { accent.soft.alpha(0.1) } else { accent.color.alpha(0.08) },
             border: foreground.alpha(if dark { 0.14 } else { 0.12 }),
-            field: if dark { foreground.alpha(0.07) } else { accent.dark.alpha(0.05) },
+            field: if dark { accent.soft.alpha(0.1) } else { accent.color.alpha(0.07) },
             destructive: Color::hex(0xef4444),
             series_2: if dark {
                 Color::hex(0xe76624)
