@@ -17,7 +17,7 @@ Cargo only applies `[patch]` at the top of a workspace, so every app patches GPU
 
 ```toml
 [dependencies]
-innui = { git = "https://github.com/innatical/ui", tag = "v0.3.0" }
+innui = { git = "https://github.com/innatical/ui", branch = "main" }
 
 [patch.crates-io]
 gpui = { git = "https://github.com/innatical/ui", tag = "gpui-v0.3.0-7008ba16" }
@@ -25,9 +25,11 @@ gpui_renderer_wgpu = { git = "https://github.com/innatical/ui", tag = "gpui-v0.3
 # ...and the other gpui crates listed in this repo's Cargo.toml
 ```
 
+The app's lockfile records the exact commit it uses, so nothing changes until you run `cargo update -p innui -p innui-icons`. If the GPUI patches changed too, point the app at the new GPUI tag at the same time.
+
 ## Working on it from an app
 
-To try kit changes in an app before tagging them, point the app at this checkout in a gitignored `.cargo/config.toml`:
+To try kit changes in an app before pushing them, point the app at this checkout in a gitignored `.cargo/config.toml`:
 
 ```toml
 [patch."https://github.com/innatical/ui"]
@@ -36,7 +38,7 @@ innui = { path = "../ui/crates/innui" }
 
 Cargo can't override a patch with another patch, so to try GPUI changes, temporarily point the app's `[patch.crates-io]` entries at `../ui/.gpui/crates/...` instead of the tag.
 
-For React, run `bun link` here and `bun link @innatical/ui` in the app. When you're done, tag a release, bump the app's tag, and delete the override.
+For React, run `bun link` here and `bun link @innatical/ui` in the app. When you're done, push to `main`, delete the override, and update the app.
 
 ## The kit
 
@@ -71,6 +73,6 @@ Pro icons end up in the compiled app, so don't share build caches from builds th
 
 ## React
 
-Install it from GitHub with `bun add github:innatical/ui#v0.3.0`. Import `@innatical/ui/styles.css` after Tailwind in the app's stylesheet, and components by name, such as `@innatical/ui/button`. The package ships TypeScript source, and the app's Tailwind build picks up its classes.
+Install it from GitHub with `bun add github:innatical/ui#main`, and get the latest with `bun update @innatical/ui`. Import `@innatical/ui/styles.css` after Tailwind in the app's stylesheet, and components by name, such as `@innatical/ui/button`. The package ships TypeScript source, and the app's Tailwind build picks up its classes.
 
 Only components every site could use belong here. Anything one app needs stays in that app.
