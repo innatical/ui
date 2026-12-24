@@ -72,8 +72,8 @@
 
 .dark {
   --ink: #01040c;
-  --raised: #00245e;
-  --line: #002d72;
+  --raised: color-mix(in oklch, var(--primary) 22%, var(--background));
+  --line: color-mix(in oklch, var(--primary) 30%, var(--background));
   --mist: #a9b8d2;
   --background: var(--color-navy);
   --foreground: #ffffff;
