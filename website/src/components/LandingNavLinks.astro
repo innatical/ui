@@ -1,0 +1,33 @@
+---
+import { docsGuides } from "@/lib/docs-navigation";
+import ExternalLinkIcon from "./ExternalLinkIcon.astro";
+
+interface Props {
+  class?: string;
+}
+
+const { class: className } = Astro.props;
+const links = [
+  { href: "/docs/", label: "Docs" },
+  docsGuides.examples,
+  docsGuides.community,
+];
+const linkStyle =
+  "rounded px-1.5 py-1 hover:bg-neutral-200 hover:text-blue-500 dark:hover:bg-neutral-800 dark:hover:text-blue-300";
+---
+
+<nav aria-label="Site" class:list={["flex gap-1 text-sm", className]}>
+  {
+    links.map(({ href, label }) => (
+      <a href={href} class={linkStyle}>
+        {label}
+      </a>
+    ))
+  }
+  <a
+    href="https://github.com/zed-industries/gpui"
+    class:list={[linkStyle, "inline-flex items-center gap-1"]}
+  >
+    GitHub <ExternalLinkIcon />
+  </a>
+</nav>

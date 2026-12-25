@@ -1,0 +1,8 @@
+---
+import type { HTMLAttributes } from "astro/types";
+
+type Props = HTMLAttributes<"a"> & { href: string };
+const { class: className, ...attributes } = Astro.props;
+---
+
+<a {...attributes} class:list={["text-link", className]}><slot /></a>

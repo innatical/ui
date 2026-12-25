@@ -1,0 +1,120 @@
+---
+import Eyebrow from "@/components/Eyebrow.astro";
+import Section from "@/components/Section.astro";
+import TextLink from "@/components/TextLink.astro";
+import CodeExample from "./CodeExample.astro";
+import CodePanel from "./CodePanel.astro";
+import ContentWidth from "./ContentWidth.astro";
+
+const viewRust = `use gpui::{Window, div, prelude::*};
+
+struct Counter {
+    count: usize,
+}
+
+impl Render for Counter {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>)
+        -> impl IntoElement
+    {
+        div().child(format!("Count: {}", self.count))
+    }
+}`;
+
+const stateRust = `div()
+    .id("counter")
+    .child(format!("Count: {}", self.count))
+    .on_click(cx.listener(|this, _event, _window, cx| {
+        this.count += 1;
+        cx.notify();
+    }))`;
+
+const layoutRust = `div()
+    .flex()
+    .gap_3()
+    .px_3()
+    .py_2()
+    .bg(rgb(0x1e1e2e))
+    .rounded_md()
+    .hover(|style| style.bg(rgb(0x313244)))`;
+
+const layoutCss = `.card {
+  display: flex;
+  gap: 12px;
+  padding: 8px 12px;
+  background: #1e1e2e;
+  border-radius: 6px;
+}
+.card:hover {
+  background: #313244;
+}`;
+---
+
+<Section aria-labelledby="features-title" spacing="home" divider class="pb-6">
+  <ContentWidth class="space-y-3">
+    <h2
+      id="features-title"
+      class="text-3xl leading-tight tracking-tight sm:text-[2rem]"
+    >
+      <span class="text-neutral-500 dark:text-neutral-400">
+        If you're familiar with React & Tailwind,{" "}
+        <span class="inline-block max-w-full">you're at home with GPUI.</span>
+      </span>{" "}
+      <span class="block">Instead, it's all Rust on the GPU.</span>
+    </h2>
+  </ContentWidth>
+  <ul class="mt-10 space-y-8 sm:mt-12">
+    <li>
+      <ContentWidth class="space-y-2">
+        <Eyebrow>Views</Eyebrow>
+        <h3 class="text-xl">Declarative views, without a Virtual DOM</h3>
+        <p class="text-neutral-700 dark:text-neutral-300">
+          Like React, views build element trees from state. GPUI rebuilds the
+          element tree when a view redraws and renders it directly on the GPU,
+          without Virtual DOM diffing.
+        </p>
+        <TextLink href="/docs/concepts/views-elements/"
+          >Views and Elements &rarr;</TextLink
+        >
+      </ContentWidth>
+      <CodePanel>
+        <CodeExample code={viewRust} />
+      </CodePanel>
+    </li>
+    <li>
+      <ContentWidth class="space-y-2 pt-6 sm:pt-12">
+        <Eyebrow>Design</Eyebrow>
+        <h3 class="text-xl">Style with methods you already know</h3>
+        <p class="text-neutral-700 dark:text-neutral-300">
+          Flexbox layout alongside spacing, colors, borders, and hover states,
+          written as Rust method calls that read like Tailwind classes.
+        </p>
+        <TextLink href="/docs/concepts/views-elements/#style-a-div"
+          >Layout and styling &rarr;</TextLink
+        >
+      </ContentWidth>
+      <CodePanel
+        class="grid divide-y divide-(--site-border) sm:grid-cols-2 sm:divide-x sm:divide-y-0"
+      >
+        <CodeExample caption="GPUI" code={layoutRust} />
+        <CodeExample caption="CSS" code={layoutCss} lang="css" />
+      </CodePanel>
+    </li>
+    <li>
+      <ContentWidth class="space-y-2 pt-6 sm:pt-12">
+        <Eyebrow>State</Eyebrow>
+        <h3 class="text-xl">Views that update when you say so</h3>
+        <p class="text-neutral-700 dark:text-neutral-300">
+          Add a click handler inside the same <code>render</code> method.
+          <code>cx.listener</code> gives the handler mutable access to the counter,
+          and <code>cx.notify()</code> tells GPUI the view needs to redraw.
+        </p>
+        <TextLink href="/docs/concepts/entities/"
+          >Views and State &rarr;</TextLink
+        >
+      </ContentWidth>
+      <CodePanel>
+        <CodeExample code={stateRust} />
+      </CodePanel>
+    </li>
+  </ul>
+</Section>

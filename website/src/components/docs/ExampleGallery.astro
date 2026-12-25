@@ -1,0 +1,117 @@
+---
+import type { MarkdownHeading } from "astro";
+import ExternalLinkIcon from "@/components/ExternalLinkIcon.astro";
+import TextLink from "@/components/TextLink.astro";
+import { examplesDirectory } from "@/lib/example-gallery.mjs";
+import ExampleTopicSelect from "./ExampleTopicSelect";
+
+interface Props {
+  headings: MarkdownHeading[];
+}
+
+const { headings } = Astro.props;
+const topics = [];
+let inCatalog = false;
+for (const heading of headings) {
+  if (heading.depth <= 2) inCatalog = heading.slug === "framework-examples";
+  if (inCatalog && heading.depth === 3) {
+    topics.push({ value: heading.slug, label: heading.text });
+  }
+}
+---
+
+<gpui-example-gallery
+  class="block [&_[data-example-group]]:mt-4 dark:[&_[data-example]]:bg-neutral-900"
+>
+  <div data-example-controls data-pagefind-ignore hidden class="not-prose my-6">
+    <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,13rem)]">
+      <label class="grid gap-1 text-sm">
+        Search examples
+        <input
+          type="search"
+          class="min-w-0 rounded border bg-white px-3 py-2 dark:bg-neutral-900"
+          placeholder="Search by name or description"
+        />
+      </label>
+      <ExampleTopicSelect client:load {topics} />
+    </div>
+    <p
+      role="status"
+      class="mt-2 text-sm text-neutral-600 empty:sr-only dark:text-neutral-400"
+    >
+    </p>
+  </div>
+  <slot />
+  <div class="not-prose mt-6 flex flex-wrap gap-3 text-sm">
+    <TextLink href={examplesDirectory}
+      >See all examples on GitHub <ExternalLinkIcon /></TextLink
+    >
+    <TextLink href="/examples/patterns/"
+      >Read the GPUI patterns guide &rarr;</TextLink
+    >
+  </div>
+</gpui-example-gallery>
+
+<script>
+  class GpuiExampleGallery extends HTMLElement {
+    connectedCallback() {
+      const controls = this.querySelector<HTMLElement>(
+        "[data-example-controls]",
+      );
+      const groups = [
+        ...this.querySelectorAll<HTMLUListElement>("[data-example-group]"),
+      ].map((list) => ({
+        list,
+        heading: list.previousElementSibling as HTMLElement,
+        cards: [...list.querySelectorAll<HTMLElement>("[data-example]")].map(
+          (element) => ({
+            element,
+            text: normalize(element.textContent ?? ""),
+          }),
+        ),
+      }));
+      if (!controls?.hidden || !groups.length) return;
+
+      const search = controls.querySelector("input")!;
+      const status = controls.querySelector<HTMLElement>("[role=status]")!;
+      let selectedTopic = "";
+      groups[0].heading.before(controls);
+
+      const update = () => {
+        const terms = normalize(search.value).trim().split(/\s+/);
+        let hasMatches = false;
+        for (const { heading, list, cards } of groups) {
+          const topicMatches = !selectedTopic || selectedTopic === heading.id;
+          let groupHasMatches = false;
+          for (const { element, text } of cards) {
+            const visible =
+              topicMatches && terms.every((term) => text.includes(term));
+            element.hidden = !visible;
+            if (visible) groupHasMatches = true;
+          }
+          heading.hidden = list.hidden = !groupHasMatches;
+          hasMatches ||= groupHasMatches;
+        }
+        status.textContent = hasMatches
+          ? ""
+          : "No examples match. Try a different search or topic.";
+      };
+
+      search.oninput = update;
+      controls.addEventListener("example-topic-change", (event) => {
+        if (!(event instanceof CustomEvent) || typeof event.detail !== "string")
+          return;
+        selectedTopic = event.detail;
+        update();
+      });
+      controls.hidden = false;
+      update();
+    }
+  }
+
+  function normalize(text: string) {
+    return text.toLowerCase().replace(/_/g, " ");
+  }
+
+  customElements.define("gpui-example-gallery", GpuiExampleGallery);
+</script>

@@ -1,0 +1,40 @@
+---
+import { getGpuiContributors, type Contributor } from "@/lib/contributor";
+
+interface Props {
+  contributors?: Contributor[];
+  grayscale?: boolean;
+}
+
+const { contributors: selection, grayscale = false } = Astro.props;
+const contributors = selection ?? (await getGpuiContributors());
+---
+
+{
+  contributors.length > 0 && (
+    <ul class="flex flex-wrap gap-3">
+      {contributors.map(({ handle, avatar, url }) => (
+        <li>
+          <a
+            href={url}
+            title={handle}
+            class:list={["block", grayscale && "group"]}
+          >
+            <img
+              src={avatar}
+              alt={handle}
+              width="32"
+              height="32"
+              loading="lazy"
+              decoding="async"
+              class:list={[
+                "size-8 rounded-sm",
+                grayscale && "grayscale group-hover:grayscale-0",
+              ]}
+            />
+          </a>
+        </li>
+      ))}
+    </ul>
+  )
+}

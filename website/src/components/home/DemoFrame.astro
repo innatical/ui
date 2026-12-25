@@ -1,0 +1,92 @@
+---
+import Button from "@/components/Button.astro";
+
+interface Props {
+  src: string;
+  title: string;
+}
+
+const { src, title } = Astro.props;
+---
+
+<gpui-demo-frame class="relative isolate block min-h-72 flex-1">
+  <details class="absolute inset-0">
+    <Button
+      as="summary"
+      variant="outline"
+      class="absolute top-1/2 left-1/2 z-10 -translate-1/2 cursor-pointer whitespace-nowrap in-open:top-3 in-open:right-3 in-open:left-auto in-open:translate-none in-open:size-8 in-open:min-h-0! in-open:bg-neutral-100 in-open:bg-none! in-open:p-0! in-open:text-neutral-600! in-open:shadow-none! in-open:inset-shadow-none! in-open:hover:bg-neutral-200! in-open:hover:text-neutral-950! dark:in-open:bg-neutral-900 dark:in-open:text-neutral-400! dark:in-open:hover:bg-neutral-800! dark:in-open:hover:text-white!"
+    >
+      <span class="in-open:hidden">Run the demo</span>
+      <span class="hidden in-open:inline-flex">
+        <span class="sr-only">Stop the demo</span>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 16 16"
+          class="size-4"
+          fill="currentColor"
+        >
+          <rect x="4" y="4" width="8" height="8" rx="1"></rect>
+        </svg>
+      </span>
+    </Button>
+    <div data-demo-mount class="absolute inset-0 hidden in-open:block"></div>
+    <template>
+      <iframe
+        src={src}
+        title={title}
+        class="block size-full border-0 bg-neutral-100 dark:bg-neutral-900"
+      ></iframe>
+    </template>
+  </details>
+  <noscript>Enable JavaScript to open the GPUI WebAssembly demo.</noscript>
+</gpui-demo-frame>
+
+<script>
+  class GpuiDemoFrame extends HTMLElement {
+    private themeObserver?: MutationObserver;
+
+    connectedCallback() {
+      const details = this.querySelector("details")!;
+      const mount = this.querySelector("[data-demo-mount]")!;
+      const frame = this.querySelector("template")!;
+
+      const sync = () => {
+        if (!details.open) {
+          this.themeObserver?.disconnect();
+          // Drop the iframe so the GPUI runtime stops when the demo closes.
+          mount.replaceChildren();
+          return;
+        }
+        if (mount.firstChild) return;
+
+        const content = frame.content.cloneNode(true) as DocumentFragment;
+        const iframe = content.querySelector("iframe")!;
+        const root = document.documentElement;
+        const syncTheme = () => {
+          const child = iframe.contentDocument?.documentElement;
+          if (!child) return;
+          const theme = root.dataset.theme;
+          if (child.dataset.theme === theme) return;
+          if (theme) child.dataset.theme = theme;
+          else delete child.dataset.theme;
+          child.dispatchEvent(new Event("gpui-theme-change"));
+        };
+        iframe.addEventListener("load", syncTheme);
+        this.themeObserver = new MutationObserver(syncTheme);
+        this.themeObserver.observe(root, {
+          attributes: true,
+          attributeFilter: ["data-theme"],
+        });
+        mount.append(content);
+      };
+      details.ontoggle = sync;
+      sync();
+    }
+
+    disconnectedCallback() {
+      this.themeObserver?.disconnect();
+    }
+  }
+
+  customElements.define("gpui-demo-frame", GpuiDemoFrame);
+</script>

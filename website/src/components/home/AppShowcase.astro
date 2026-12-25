@@ -1,0 +1,129 @@
+---
+import ExternalLinkIcon from "@/components/ExternalLinkIcon.astro";
+import Section from "@/components/Section.astro";
+import TextLink from "@/components/TextLink.astro";
+import ContentWidth from "./ContentWidth.astro";
+
+const gallery = "https://github.com/zed-industries/awesome-gpui";
+const icons = "https://cdn.zed.dev/gpui.rs/built-with-examples";
+
+const apps = [
+  {
+    name: "Zed",
+    description: "Multiplayer code editor",
+    url: "https://zed.dev",
+    icon: "zed.png",
+  },
+  {
+    name: "Delta",
+    description: "Code forge on desktop and in the browser",
+    url: "https://delta.dev",
+    icon: "delta.png",
+  },
+  {
+    name: "Cap",
+    description: "Screen recorder and video editor",
+    url: "https://cap.so/",
+    icon: "cap.png",
+  },
+  {
+    name: "OpenLogi",
+    description: "Logitech mouse customization",
+    url: "https://openlogi.org/",
+    icon: "openlogi.png",
+  },
+  {
+    name: "Quiet.md",
+    description: "Markdown notes with whiteboards and database views",
+    url: "https://quiet.md/?lang=en",
+    icon: "quiet.png",
+  },
+  {
+    name: "Sonora",
+    description: "Native music streaming client",
+    url: "https://sonorahq.org/",
+    icon: "sonora.png",
+  },
+  {
+    name: "DBDelve",
+    description: "Multi-engine database client",
+    url: "https://dbdelve.github.io/",
+    icon: "dbdelve.png",
+  },
+  {
+    name: "GitComet",
+    description: "Desktop Git client",
+    url: "https://gitcomet.dev/",
+    icon: "gitcomet.svg",
+  },
+];
+---
+
+<Section
+  aria-labelledby="apps-title"
+  spacing="home"
+  divider
+  class="pb-3 sm:pb-6 lg:pb-11"
+>
+  <ContentWidth class="space-y-3">
+    <h2
+      id="apps-title"
+      class="text-3xl leading-tight tracking-tight sm:text-[2rem]"
+    >
+      Built with GPUI
+    </h2>
+    <p class="text-neutral-700 dark:text-neutral-300">
+      From code editors and screen recorders to music players, note-taking apps,
+      and hardware tools.
+    </p>
+    <div class="flex flex-wrap gap-4">
+      <TextLink href={gallery}>See All Apps <ExternalLinkIcon /></TextLink>
+      <TextLink href={`${gallery}/blob/main/CONTRIBUTING.md`}>
+        Add Yours <ExternalLinkIcon />
+      </TextLink>
+    </div>
+  </ContentWidth>
+  <ContentWidth
+    as="ul"
+    wide
+    class:list={[
+      "mt-6 grid snap-x snap-proximity auto-cols-[min(15rem,80%)] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain py-1",
+      "sm:mt-8 sm:auto-cols-auto sm:grid-flow-row sm:grid-cols-2 sm:gap-4 sm:overflow-visible sm:px-6 sm:py-0",
+      "lg:grid-cols-4 lg:gap-y-8 lg:[&>li:nth-child(odd)]:translate-y-5",
+    ]}
+  >
+    {
+      apps.map(({ name, description, url, icon }) => (
+        <li class="min-w-0 snap-start">
+          <a
+            href={url}
+            class:list={[
+              "flex h-full min-w-0 flex-col items-start gap-3 rounded border bg-neutral-50 p-4 text-sm text-neutral-700 shadow shadow-black/5",
+              "hover:border-neutral-400 hover:bg-white hover:shadow-lg",
+              "dark:bg-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:bg-neutral-800",
+            ]}
+          >
+            <img
+              src={`${icons}/${icon}`}
+              alt=""
+              width="56"
+              height="56"
+              loading="lazy"
+              decoding="async"
+              class="size-14 rounded-lg object-contain"
+            />
+            <div class="space-y-1">
+              <h3 class="text-lg text-neutral-950 dark:text-neutral-100">
+                {name}
+              </h3>
+              <p class="text-xs wrap-anywhere text-neutral-600 italic dark:text-neutral-400">
+                {new URL(url).hostname}
+              </p>
+            </div>
+            <p class="text-balance">{description}.</p>
+          </a>
+        </li>
+      ))
+    }
+  </ContentWidth>
+</Section>
