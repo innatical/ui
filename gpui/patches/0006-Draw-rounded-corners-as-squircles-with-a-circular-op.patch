@@ -194,10 +194,10 @@ index ad28a22..0b21680 100644
              content_mask: self.snapped_content_mask(),
              corner_radii: corner_radii.scale(self.scale_factor()),
 diff --git a/crates/gpui_platform_apple/src/metal_renderer.rs b/crates/gpui_platform_apple/src/metal_renderer.rs
-index a16a6bc..fd6b417 100644
+index 40f7335..3e1d7f6 100644
 --- a/crates/gpui_platform_apple/src/metal_renderer.rs
 +++ b/crates/gpui_platform_apple/src/metal_renderer.rs
-@@ -1987,6 +1987,7 @@ mod tests {
+@@ -2024,6 +2024,7 @@ mod tests {
              order: 0,
              end,
              cutout: false,
@@ -205,7 +205,7 @@ index a16a6bc..fd6b417 100644
              bounds: panel,
              content_mask: ContentMask { bounds: panel },
              corner_radii: gpui::Corners::all(ScaledPixels(16.0)),
-@@ -2030,6 +2031,7 @@ mod tests {
+@@ -2067,6 +2068,7 @@ mod tests {
              order: 0,
              end,
              cutout: false,
@@ -213,7 +213,7 @@ index a16a6bc..fd6b417 100644
              bounds,
              content_mask: ContentMask { bounds },
              corner_radii: gpui::Corners::all(ScaledPixels(12.0)),
-@@ -2090,6 +2092,7 @@ mod tests {
+@@ -2127,6 +2129,7 @@ mod tests {
              order: 0,
              end,
              cutout: true,
@@ -221,7 +221,7 @@ index a16a6bc..fd6b417 100644
              bounds: panel,
              content_mask: ContentMask { bounds: everything },
              corner_radii: gpui::Corners::all(ScaledPixels(16.0)),
-@@ -2135,6 +2138,7 @@ mod tests {
+@@ -2172,6 +2175,7 @@ mod tests {
              order: 0,
              end,
              cutout: false,
@@ -329,7 +329,7 @@ index 7838295..b134366 100644
      // Approximate signed distance of the point to the inside edge of the quad's
      // border. It is negative outside this edge (within the border), and
 diff --git a/crates/gpui_renderer_wgpu/src/wgpu_blur.rs b/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
-index ba80554..7daac91 100644
+index 0886b6c..9365342 100644
 --- a/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
 +++ b/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
 @@ -18,7 +18,7 @@ struct BlurParams {

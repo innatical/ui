@@ -10,15 +10,15 @@ Window::paint_backdrop_blur blurs what was painted beneath an element, like CSS 
  crates/gpui_platform_apple/Cargo.toml         |   1 +
  .../src/gpui_platform_apple.rs                |   1 +
  crates/gpui_platform_apple/src/metal_blur.rs  | 488 +++++++++++
- .../gpui_platform_apple/src/metal_renderer.rs | 627 ++++++++++---
- crates/gpui_platform_apple/src/shaders.metal  | 161 ++++
+ .../gpui_platform_apple/src/metal_renderer.rs | 664 +++++++++++---
+ crates/gpui_platform_apple/src/shaders.metal  | 170 ++++
  .../src/directx_renderer.rs                   |   2 +
  crates/gpui_renderer_wgpu/src/blur.wgsl       | 205 +++++
  .../src/gpui_renderer_wgpu.rs                 |   1 +
  crates/gpui_renderer_wgpu/src/wgpu_blur.rs    | 635 ++++++++++++++
  crates/gpui_renderer_wgpu/src/wgpu_context.rs |   6 +-
  .../gpui_renderer_wgpu/src/wgpu_renderer.rs   | 827 +++++++++++++++---
- 13 files changed, 2910 insertions(+), 244 deletions(-)
+ 13 files changed, 2956 insertions(+), 244 deletions(-)
  create mode 100644 crates/gpui_platform_apple/src/metal_blur.rs
  create mode 100644 crates/gpui_renderer_wgpu/src/blur.wgsl
  create mode 100644 crates/gpui_renderer_wgpu/src/wgpu_blur.rs
@@ -400,7 +400,7 @@ index 4ce5848..0df2289 100644
  
 diff --git a/crates/gpui_platform_apple/src/metal_blur.rs b/crates/gpui_platform_apple/src/metal_blur.rs
 new file mode 100644
-index 0000000..070cc56
+index 0000000..c262549
 --- /dev/null
 +++ b/crates/gpui_platform_apple/src/metal_blur.rs
 @@ -0,0 +1,488 @@
@@ -434,7 +434,7 @@ index 0000000..070cc56
 +    offset: f32,
 +    fade: f32,
 +    levels: f32,
-+    pad: f32,
++    fade_left: f32,
 +    clip: [f32; 4],
 +    shift: [f32; 2],
 +    shift_pad: [f32; 2],
@@ -454,7 +454,7 @@ index 0000000..070cc56
 +        let y0 = y0.floor().clamp(0.0, limit.1 as f32) as usize;
 +        let x1 = x1.ceil().clamp(0.0, limit.0 as f32) as usize;
 +        let y1 = y1.ceil().clamp(0.0, limit.1 as f32) as usize;
-+        (x1 > x0 && y1 > y0).then_some(Self { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
++        (x1 > x0 && y1 > y0).then(|| Self { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 +    }
 +
 +    fn scissor(self) -> MTLScissorRect {
@@ -701,7 +701,7 @@ index 0000000..070cc56
 +            offset,
 +            fade: blur.fade.0,
 +            levels: levels as f32,
-+            pad: 0.0,
++            fade_left: blur.fade_left.0,
 +            clip,
 +            shift: [0.0; 2],
 +            shift_pad: [0.0; 2],
@@ -711,7 +711,7 @@ index 0000000..070cc56
 +            let Some(rect) = level_rect(i) else { return Ok(None) };
 +            self.pass(command_buffer, texture(i), MTLLoadAction::Load, &self.down, texture(i - 1), &params(level_size(i), level_size(i - 1)), Some(rect))?;
 +        }
-+        let progressive = blur.fade.0 != 0.0;
++        let progressive = blur.fade.0 != 0.0 || blur.fade_left.0 != 0.0;
 +        for i in (1..levels).rev().filter(|_| !progressive) {
 +            let Some(rect) = level_rect(i) else { return Ok(None) };
 +            self.pass(command_buffer, texture(i), MTLLoadAction::Load, &self.up, texture(i + 1), &params(level_size(i), level_size(i + 1)), Some(rect))?;
@@ -828,7 +828,7 @@ index 0000000..070cc56
 +                    offset: if clip.cutout { 1.0 } else { 0.0 },
 +                    fade: 0.0,
 +                    levels: 0.0,
-+                    pad: 0.0,
++                    fade_left: 0.0,
 +                    clip: [0.0, 0.0, 1.0, 1.0],
 +                    shift: [corner.x as f32 - (i * slot) as f32, corner.y as f32],
 +                    shift_pad: [0.0; 2],
@@ -884,7 +884,7 @@ index 0000000..070cc56
 +            offset: 0.0,
 +            fade: 0.0,
 +            levels: 0.0,
-+            pad: 0.0,
++            fade_left: 0.0,
 +            clip: [0.0, 0.0, 1.0, 1.0],
 +            shift: [0.0; 2],
 +            shift_pad: [0.0; 2],
@@ -893,7 +893,7 @@ index 0000000..070cc56
 +    }
 +}
 diff --git a/crates/gpui_platform_apple/src/metal_renderer.rs b/crates/gpui_platform_apple/src/metal_renderer.rs
-index 72f4643..a16a6bc 100644
+index 72f4643..40f7335 100644
 --- a/crates/gpui_platform_apple/src/metal_renderer.rs
 +++ b/crates/gpui_platform_apple/src/metal_renderer.rs
 @@ -1,4 +1,5 @@
@@ -1312,7 +1312,7 @@ index 72f4643..a16a6bc 100644
  
      let command_encoder = command_buffer
          .renderCommandEncoderWithDescriptor(&render_pass_descriptor)
-@@ -1752,6 +1850,321 @@ mod tests {
+@@ -1752,6 +1850,358 @@ mod tests {
          CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
      };
  
@@ -1394,6 +1394,43 @@ index 72f4643..a16a6bc 100644
 +        assert!(spread(8) >= 6, "the top of the blur is not blurred: {}", spread(8));
 +        assert!(spread(64) < spread(8), "the blur does not weaken: {} then {}", spread(8), spread(64));
 +        assert!(spread(126) <= 2, "the bottom of the blur is not sharp: {}", spread(126));
++        Ok(())
++    }
++
++    #[test]
++    fn headless_renderer_fades_a_backdrop_blur_toward_its_sides() -> Result<()> {
++        use gpui::PlatformHeadlessRenderer as _;
++
++        let quad = |y: f32, color: gpui::Hsla| {
++            let bounds = Bounds {
++                origin: Point { x: ScaledPixels(0.0), y: ScaledPixels(y) },
++                size: size(ScaledPixels(128.0), ScaledPixels(64.0)),
++            };
++            gpui::Quad { bounds, content_mask: ContentMask { bounds }, background: color.into(), ..Default::default() }
++        };
++        let everything = Bounds { origin: Point::default(), size: size(ScaledPixels(128.0), ScaledPixels(128.0)) };
++        let mut renderer = MetalHeadlessRenderer::new()?;
++        for (fade_left, solid, faded) in [(-96.0, 8, 126), (96.0, 120, 1)] {
++            let mut scene = Scene::default();
++            scene.insert_primitive(quad(0.0, gpui::red()));
++            scene.insert_primitive(quad(64.0, gpui::blue()));
++            scene.insert_primitive(gpui::BackdropBlur {
++                order: 0,
++                radius: ScaledPixels(8.0),
++                fade: ScaledPixels(0.0),
++                fade_left: ScaledPixels(fade_left),
++                bounds: everything,
++                content_mask: ContentMask { bounds: everything },
++                corner_radii: Default::default(),
++            });
++            scene.finish();
++
++            let image = renderer.render_scene_to_image(&scene, size(DevicePixels(128), DevicePixels(128)))?;
++            let spread = |x: u32| (56..72).filter(|&y| { let [r, _, b, _] = image.get_pixel(x, y).0; r > 40 && b > 40 }).count();
++            assert!(spread(solid) >= 6, "the solid side of the blur is not blurred: {}", spread(solid));
++            assert!(spread(64) < spread(solid), "the blur does not weaken: {} then {}", spread(solid), spread(64));
++            assert!(spread(faded) <= 2, "the faded side of the blur is not sharp: {}", spread(faded));
++        }
 +        Ok(())
 +    }
 +
@@ -1635,10 +1672,10 @@ index 72f4643..a16a6bc 100644
      #[test]
      fn headless_renderer_times_each_rendered_frame_on_the_gpu() -> Result<()> {
 diff --git a/crates/gpui_platform_apple/src/shaders.metal b/crates/gpui_platform_apple/src/shaders.metal
-index 6931b6e..96a3bcd 100644
+index 6931b6e..901b7e7 100644
 --- a/crates/gpui_platform_apple/src/shaders.metal
 +++ b/crates/gpui_platform_apple/src/shaders.metal
-@@ -1359,3 +1359,164 @@ bool has_border(Edges_ScaledPixels border_widths) {
+@@ -1359,3 +1359,173 @@ bool has_border(Edges_ScaledPixels border_widths) {
  bool is_shaped(Quad quad) {
    return has_rounded_corners(quad.corner_radii) || has_border(quad.border_widths);
  }
@@ -1654,7 +1691,9 @@ index 6931b6e..96a3bcd 100644
 +  float offset;
 +  float fade;
 +  float levels;
-+  float pad;
++  // How far in from the left edge the blur grows to full strength, from the right edge when
++  // negative, or zero.
++  float fade_left;
 +  // The visible part of the blur in texture coordinates. Samples stay inside it, so what
 +  // surrounds the blur doesn't bleed in, as with CSS backdrop-filter.
 +  float4 clip;
@@ -1773,9 +1812,16 @@ index 6931b6e..96a3bcd 100644
 +    constant BlurParams &params [[buffer(0)]]) {
 +  float2 uv = input.position.xy / params.target_size;
 +  float bottom = params.bounds.y + params.bounds.w;
-+  float strength = saturate((bottom - input.position.y) / max(params.fade, 1.0));
-+  if (params.fade < 0.0) {
-+    strength = saturate((input.position.y - params.bounds.y) / max(-params.fade, 1.0));
++  float strength = 1.0;
++  if (params.fade > 0.0) {
++    strength = saturate((bottom - input.position.y) / params.fade);
++  } else if (params.fade < 0.0) {
++    strength = saturate((input.position.y - params.bounds.y) / -params.fade);
++  }
++  if (params.fade_left > 0.0) {
++    strength *= saturate((input.position.x - params.bounds.x) / params.fade_left);
++  } else if (params.fade_left < 0.0) {
++    strength *= saturate((params.bounds.x + params.bounds.z - input.position.x) / -params.fade_left);
 +  }
 +  float lod = strength * params.levels;
 +  float4 color;
@@ -2040,7 +2086,7 @@ index 29a79af..bfbb489 100644
  
 diff --git a/crates/gpui_renderer_wgpu/src/wgpu_blur.rs b/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
 new file mode 100644
-index 0000000..ba80554
+index 0000000..0886b6c
 --- /dev/null
 +++ b/crates/gpui_renderer_wgpu/src/wgpu_blur.rs
 @@ -0,0 +1,635 @@
@@ -2100,7 +2146,7 @@ index 0000000..ba80554
 +        let y0 = y0.floor().clamp(0.0, limit.1 as f32) as u32;
 +        let x1 = x1.ceil().clamp(0.0, limit.0 as f32) as u32;
 +        let y1 = y1.ceil().clamp(0.0, limit.1 as f32) as u32;
-+        (x1 > x0 && y1 > y0).then_some(Self { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
++        (x1 > x0 && y1 > y0).then(|| Self { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 +    }
 +}
 +
