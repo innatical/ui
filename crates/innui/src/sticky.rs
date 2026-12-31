@@ -100,19 +100,17 @@ impl Scroll {
         let at = scrolled(&outer);
         if down > px(0.) {
             let take = down.min((travel - at).max(px(0.)));
-            let rest = down - take;
-            let inner_take = if at + take >= travel - px(0.5) { rest.min(room - inner).max(px(0.)) } else { px(0.) };
-            if inner_take > px(0.) {
-                self.scroll_inner(inner + inner_take, window);
+            if take > px(0.) {
+                scroll_to(&outer, at + take, window);
             }
-            scroll_to(&outer, at + take + (rest - inner_take), window);
+            self.scroll_inner((inner + down - take).clamp(px(0.), room), window);
         } else if down < px(0.) {
             let up = -down;
             let take = up.min(inner);
             if take > px(0.) {
                 self.scroll_inner(inner - take, window);
             }
-            if up > take {
+            if up > take && at <= travel {
                 scroll_to(&outer, at - (up - take), window);
             }
         }
@@ -307,5 +305,84 @@ impl Element for Sticky {
         if let Some(laid) = &mut self.laid {
             laid.paint(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, ScrollDelta, TestAppContext, VisualTestContext, size};
+
+    use super::*;
+
+    struct Page {
+        scroll: ScrollHandle,
+        sidebar: f32,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let sidebar = div().debug_selector(|| "sidebar".into()).w(px(100.)).h(px(self.sidebar));
+            div()
+                .relative()
+                .size_full()
+                .child(scroll_area("page".into(), self.scroll.clone()))
+                .child(
+                    div()
+                        .id("content")
+                        .absolute()
+                        .inset_0()
+                        .track_scroll(&self.scroll)
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .flex()
+                                .child(sticky("sidebar", sidebar, 0., 0.))
+                                .child(div().flex_1().h(px(3000.))),
+                        ),
+                )
+        }
+    }
+
+    fn open(cx: &mut TestAppContext, sidebar: f32) -> (ScrollHandle, &mut VisualTestContext) {
+        let scroll = ScrollHandle::new();
+        let handle = scroll.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Page { scroll: handle, sidebar });
+        cx.simulate_resize(size(px(400.), px(400.)));
+        cx.run_until_parked();
+        (scroll, cx)
+    }
+
+    fn wheel(cx: &mut VisualTestContext, x: f32, y: f32) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(x), px(100.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_tall_sidebar_never_scrolls_the_page(cx: &mut TestAppContext) {
+        let (page, cx) = open(cx, 1000.);
+        for _ in 0..3 {
+            wheel(cx, 50., -500.);
+        }
+        assert_eq!(page.offset().y, px(0.));
+        assert_eq!(cx.debug_bounds("sidebar").unwrap().origin.y, px(-600.));
+
+        wheel(cx, 300., -200.);
+        assert_eq!(page.offset().y, px(-200.));
+        for _ in 0..3 {
+            wheel(cx, 50., 500.);
+        }
+        assert_eq!(page.offset().y, px(-200.));
+        assert_eq!(cx.debug_bounds("sidebar").unwrap().origin.y, px(0.));
+    }
+
+    #[gpui::test]
+    fn a_sidebar_that_fits_scrolls_the_page(cx: &mut TestAppContext) {
+        let (page, cx) = open(cx, 200.);
+        wheel(cx, 50., -200.);
+        assert_eq!(page.offset().y, px(-200.));
     }
 }
