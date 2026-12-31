@@ -77,14 +77,19 @@ pub fn bind(cx: &mut App) {
     ];
     bindings.extend([
         KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
         KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
         KeyBinding::new("ctrl-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
         KeyBinding::new("ctrl-c", Copy, Some(CONTEXT)),
         KeyBinding::new("ctrl-x", Cut, Some(CONTEXT)),
     ]);
+    // Browsers only hand over the clipboard without asking when the paste shortcut is left to them.
+    if !cfg!(target_family = "wasm") {
+        bindings.extend([
+            KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
+            KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
+        ]);
+    }
     bindings.extend([
         KeyBinding::new("cmd-left", Home, Some(CONTEXT)),
         KeyBinding::new("cmd-right", End, Some(CONTEXT)),
@@ -1278,7 +1283,12 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.selecting = false),
+                cx.listener(|this, _, window, _| {
+                    this.selecting = false;
+                    if this.focus.is_focused(window) {
+                        window.request_virtual_keyboard();
+                    }
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
