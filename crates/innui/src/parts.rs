@@ -136,7 +136,8 @@ pub fn segments(theme: &Theme) -> gpui::Div {
         .gap(px(2.))
         .p(px(2.))
         .rounded_full()
-        .bg(theme.foreground.alpha(0.05))
+        .border_1()
+        .border_color(theme.border)
 }
 
 pub fn segment(
@@ -146,8 +147,7 @@ pub fn segment(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let foreground = theme.foreground;
-    let primary = theme.primary;
-    let hover = theme.hover;
+    let fill = if theme.dark { theme.accent.soft.alpha(0.07) } else { theme.raised };
     div()
         .id(id)
         .px_3()
@@ -156,17 +156,9 @@ pub fn segment(
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .when(on, |el| el.bg(primary).text_color(Color::WHITE))
+        .when(on, |el| el.bg(fill).text_color(foreground))
         .when(!on, |el| el.text_color(theme.mist))
-        .when(enabled, |el| {
-            el.cursor_pointer().hover(move |s| {
-                if on {
-                    s.bg(primary.alpha(0.85))
-                } else {
-                    s.text_color(foreground).bg(hover)
-                }
-            })
-        })
+        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.text_color(foreground)))
 }
 
 pub fn day_picker(
