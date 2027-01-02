@@ -3,9 +3,9 @@ use std::{rc::Rc, time::Duration};
 use web_time::Instant;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    div, prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
@@ -163,7 +163,15 @@ pub fn card(width: f32, theme: &Theme) -> gpui::Stateful<gpui::Div> {
         .rounded(px(32.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.background)
+        .bg(if theme.dark { theme.sheet } else { theme.background })
+        .shadow(vec![
+            BoxShadow::new(
+                px(0.),
+                px(20.),
+                Color::BLACK.alpha(if theme.dark { 0.6 } else { 0.25 }).into(),
+            )
+            .blur_radius(px(50.)),
+        ])
         .text_color(theme.foreground)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
