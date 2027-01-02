@@ -1,0 +1,40 @@
+---
+import AppShowcase from "@/components/home/AppShowcase.astro";
+import GetStartedCallout from "@/components/home/GetStartedCallout.astro";
+import Hero from "@/components/home/Hero.astro";
+import HowItWorks from "@/components/home/HowItWorks.astro";
+import LiveCounter from "@/components/home/LiveCounter.astro";
+import ProjectHome from "@/components/home/ProjectHome.astro";
+import LandingLayout from "@/layouts/LandingLayout.astro";
+---
+
+<LandingLayout
+  description="Build fast, lightweight apps in Rust with GPUI, the GPU-accelerated UI framework from the creators of Zed and Delta."
+>
+  <main id="main-content" tabindex="-1">
+    <Hero />
+    <LiveCounter />
+    <HowItWorks />
+    <AppShowcase />
+    <ProjectHome />
+    <GetStartedCallout />
+  </main>
+</LandingLayout>
+
+<style>
+  @media (width >= 40rem) {
+    main {
+      --rail: max(
+        var(--spacing-page-gutter),
+        (100% - var(--container-feature)) / 2
+      );
+      background-image: linear-gradient(var(--site-border), var(--site-border)),
+        linear-gradient(var(--site-border), var(--site-border));
+      background-position:
+        left var(--rail) top,
+        right var(--rail) top;
+      background-repeat: no-repeat;
+      background-size: 1px 100%;
+    }
+  }
+</style>

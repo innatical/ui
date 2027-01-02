@@ -1,0 +1,42 @@
+---
+import type { MarkdownHeading } from "astro";
+import DocsNav from "@/components/docs/DocsNav.astro";
+import PageOutline from "@/components/docs/PageOutline.astro";
+import Eyebrow from "@/components/Eyebrow.astro";
+import SiteFooter from "@/components/SiteFooter.astro";
+import BaseLayout from "./BaseLayout.astro";
+
+interface Props {
+  title: string;
+  description: string;
+  source?: string;
+  outline?: MarkdownHeading[];
+}
+
+const { title, description, source, outline = [] } = Astro.props;
+---
+
+<BaseLayout {title} {description}>
+  <div
+    class:list={[
+      "mx-auto grid min-h-dvh max-w-[84rem] border-x lg:grid-cols-[15rem_minmax(0,1fr)]",
+      outline.length > 0 && "xl:grid-cols-[15rem_minmax(0,1fr)_13rem]",
+    ]}
+  >
+    <DocsNav />
+    <div class="flex min-w-0 flex-col [&>main]:flex-1">
+      <slot />
+      <SiteFooter {source} />
+    </div>
+    {
+      outline.length > 0 && (
+        <aside class="sticky top-0 hidden h-dvh min-w-0 flex-col border-l xl:flex">
+          <Eyebrow class="shrink-0 border-b px-4 py-3">On this page</Eyebrow>
+          <div class="min-h-0 overflow-y-auto">
+            <PageOutline headings={outline} />
+          </div>
+        </aside>
+      )
+    }
+  </div>
+</BaseLayout>

@@ -1,0 +1,3 @@
+[build]
+# The default Wasm preload issued a second transfer before wasm-bindgen's fetch.
+pattern_preload = ""

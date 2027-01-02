@@ -1,0 +1,54 @@
+---
+import Sidebar from "@/components/Sidebar.astro";
+import Eyebrow from "@/components/Eyebrow.astro";
+import Markdown from "@/components/Markdown.astro";
+import { Content as Examples } from "@/markdown/examples.md";
+import DocsLayout from "@/layouts/DocsLayout.astro";
+import Section from "@/components/Section.astro";
+import TextLink from "@/components/TextLink.astro";
+
+const sections = [
+  { href: "#start-here", label: "Start here" },
+  { href: "#layout-and-styling", label: "Layout and styling" },
+  { href: "#desktop-app-patterns", label: "Desktop app patterns" },
+  { href: "#accessibility-and-testing", label: "Accessibility and testing" },
+  { href: "#more-examples", label: "More examples" },
+];
+---
+
+<DocsLayout
+  title="GPUI — Examples"
+  description="Practical GPUI patterns for Rust UI and desktop apps."
+>
+  <Section
+    as="main"
+    id="main-content"
+    tabindex="-1"
+    class="grid grid-cols-1 gap-8 xl:grid-cols-[minmax(0,1fr)_12rem]"
+  >
+    <nav
+      aria-label="Examples on this page"
+      class="flex flex-wrap items-center gap-x-4 gap-y-2 self-start border-t pt-3 text-sm xl:sticky xl:top-8 xl:col-start-2 xl:row-start-1 xl:flex-col xl:items-start xl:border-t-0 xl:border-l xl:pl-4 xl:pt-0"
+    >
+      <Eyebrow as="span">On this page</Eyebrow>
+      {
+        sections.map((section) => (
+          <TextLink
+            href={section.href}
+            class="opacity-80 transition-opacity hover:opacity-100"
+          >
+            {section.label}
+          </TextLink>
+        ))
+      }
+    </nav>
+    <article
+      class="mx-auto w-full min-w-0 max-w-[42rem] xl:col-start-1 xl:row-start-1"
+    >
+      <Markdown>
+        <Examples />
+      </Markdown>
+    </article>
+    <Sidebar class="mx-auto w-full max-w-[42rem] border-t pt-6" />
+  </Section>
+</DocsLayout>

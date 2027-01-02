@@ -1,0 +1,25 @@
+---
+import GpuiLogo from "@/components/GpuiLogo.astro";
+import MobileMenu from "@/components/MobileMenu.astro";
+import ChapterList from "./ChapterList.astro";
+import DocsSearch from "./DocsSearch.astro";
+---
+
+<aside
+  class="min-w-0 border-b lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:border-r lg:border-b-0"
+>
+  <div class="flex shrink-0 items-center justify-between gap-3 border-b p-2">
+    <a href="/docs/" aria-label="GPUI Docs">
+      <GpuiLogo />
+    </a>
+    <DocsSearch />
+  </div>
+  <div class="min-h-0 lg:overflow-y-auto">
+    <div class="hidden lg:block">
+      <ChapterList />
+    </div>
+    <MobileMenu label="Chapters" until="lg">
+      <ChapterList />
+    </MobileMenu>
+  </div>
+</aside>

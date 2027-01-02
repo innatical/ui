@@ -1,0 +1,36 @@
+---
+import Button from "@/components/Button.astro";
+import ExternalLinkIcon from "@/components/ExternalLinkIcon.astro";
+import TextLink from "@/components/TextLink.astro";
+import { introductionHref } from "@/lib/docs-navigation";
+import ContentWidth from "./ContentWidth.astro";
+import Platforms from "./Platforms";
+---
+
+<section aria-labelledby="hero-title">
+  <ContentWidth class="pt-14 pb-12 sm:pt-20 sm:pb-16">
+    <p class="text-sm italic text-neutral-600 dark:text-neutral-400">
+      From the creators of <TextLink href="https://zed.dev">Zed</TextLink>
+      {" "}and <TextLink href="https://delta.dev">Delta</TextLink>
+    </p>
+    <h1
+      id="hero-title"
+      class="mt-2 mb-4 text-[clamp(2.2rem,4.5vw,3.15rem)] leading-[1.15] tracking-tighter text-balance"
+    >
+      Fast, lightweight apps in Rust, rendered on the GPU
+    </h1>
+    <p
+      class="mb-5 text-balance leading-relaxed text-neutral-700 dark:text-neutral-300"
+    >
+      Software should be fast and never get in the way. We built GPUI with a
+      goal: draw a new frame every 8 milliseconds.
+    </p>
+    <div class="flex flex-wrap gap-3">
+      <Button variant="primary" href={introductionHref}>Get Started</Button>
+      <Button href="https://github.com/zed-industries/gpui" class="gap-1">
+        View on GitHub <ExternalLinkIcon />
+      </Button>
+    </div>
+    <Platforms client:idle />
+  </ContentWidth>
+</section>
