@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innui <innui@localhost>
+Date: Fri, 1 Jan 2027 20:50:55 -0800
+Subject: [PATCH] Draw squircle corners on Macs too
+
+The Metal renderer now draws rounded corners, rounded clips and backdrop blurs as the same superellipse as the wgpu renderer, and keeps circular arcs where they're asked for. D3D11 still draws circles.
+---
+ crates/gpui_platform_apple/src/metal_blur.rs  | 12 +++--
+ .../gpui_platform_apple/src/metal_renderer.rs | 53 +++++++++++++++++++
+ crates/gpui_platform_apple/src/shaders.metal  | 45 +++++++++++++---
+ 3 files changed, 98 insertions(+), 12 deletions(-)
+
+diff --git a/crates/gpui_platform_apple/src/metal_blur.rs b/crates/gpui_platform_apple/src/metal_blur.rs
+index c262549..e339403 100644
+--- a/crates/gpui_platform_apple/src/metal_blur.rs
++++ b/crates/gpui_platform_apple/src/metal_blur.rs
+@@ -31,7 +31,8 @@ struct BlurParams {
+     fade_left: f32,
+     clip: [f32; 4],
+     shift: [f32; 2],
+-    shift_pad: [f32; 2],
++    circular: f32,
++    _pad: f32,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -298,7 +299,8 @@ impl MetalBlur {
+             fade_left: blur.fade_left.0,
+             clip,
+             shift: [0.0; 2],
+-            shift_pad: [0.0; 2],
++            circular: 0.0,
++            _pad: 0.0,
+         };
+ 
+         for i in 1..=levels {
+@@ -425,7 +427,8 @@ impl MetalBlur {
+                     fade_left: 0.0,
+                     clip: [0.0, 0.0, 1.0, 1.0],
+                     shift: [corner.x as f32 - (i * slot) as f32, corner.y as f32],
+-                    shift_pad: [0.0; 2],
++                    circular: if clip.circular { 1.0 } else { 0.0 },
++                    _pad: 0.0,
+                 };
+                 (corner, params)
+             })
+@@ -481,7 +484,8 @@ impl MetalBlur {
+             fade_left: 0.0,
+             clip: [0.0, 0.0, 1.0, 1.0],
+             shift: [0.0; 2],
+-            shift_pad: [0.0; 2],
++            circular: 0.0,
++            _pad: 0.0,
+         };
+         self.pass(command_buffer, target, MTLLoadAction::DontCare, &self.blit, &targets.scene, &params, None)
+     }
+diff --git a/crates/gpui_platform_apple/src/metal_renderer.rs b/crates/gpui_platform_apple/src/metal_renderer.rs
+index 3e1d7f6..84b638b 100644
+--- a/crates/gpui_platform_apple/src/metal_renderer.rs
++++ b/crates/gpui_platform_apple/src/metal_renderer.rs
+@@ -2050,6 +2050,59 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn headless_renderer_draws_corners_as_squircles_unless_circular() -> Result<()> {
++        use gpui::PlatformHeadlessRenderer as _;
++
++        let bounds = Bounds {
++            origin: Point { x: ScaledPixels(0.0), y: ScaledPixels(0.0) },
++            size: size(ScaledPixels(96.0), ScaledPixels(96.0)),
++        };
++        let quad = |color: gpui::Hsla, radius: f32| gpui::Quad {
++            bounds,
++            content_mask: ContentMask { bounds },
++            background: color.into(),
++            corner_radii: gpui::Corners::all(ScaledPixels(radius)),
++            ..Default::default()
++        };
++        let clip = |end, circular| gpui::RoundedClip {
++            order: 0,
++            end,
++            cutout: false,
++            circular,
++            bounds,
++            content_mask: ContentMask { bounds },
++            corner_radii: gpui::Corners::all(ScaledPixels(24.0)),
++        };
++        // A squircle leaves the edge sooner than the circle of the same radius.
++        let mut filled = |scene: Scene| -> Result<bool> {
++            let image = MetalHeadlessRenderer::new()?
++                .render_scene_to_image(&scene, size(DevicePixels(96), DevicePixels(96)))?;
++            assert!(image.get_pixel(48, 48).0[0] > 240, "the middle is missing");
++            assert!(image.get_pixel(1, 1).0[0] < 15, "the corner isn't rounded");
++            let red = image.get_pixel(22, 0).0[0];
++            assert!(!(15..=240).contains(&red), "the edge is neither shape: {red}");
++            Ok(red > 240)
++        };
++
++        let mut scene = Scene::default();
++        scene.insert_primitive(quad(gpui::green(), 0.0));
++        scene.insert_primitive(quad(gpui::red(), 24.0));
++        scene.finish();
++        assert!(!filled(scene)?, "the quad has circular corners");
++
++        for circular in [false, true] {
++            let mut scene = Scene::default();
++            scene.insert_primitive(quad(gpui::green(), 0.0));
++            scene.insert_primitive(clip(false, circular));
++            scene.insert_primitive(quad(gpui::red(), 0.0));
++            scene.insert_primitive(clip(true, circular));
++            scene.finish();
++            assert_eq!(filled(scene)?, circular);
++        }
++        Ok(())
++    }
++
+     #[test]
+     fn headless_renderer_puts_back_each_corner_of_nested_rounded_clips() -> Result<()> {
+         use gpui::PlatformHeadlessRenderer as _;
+diff --git a/crates/gpui_platform_apple/src/shaders.metal b/crates/gpui_platform_apple/src/shaders.metal
+index 901b7e7..26c2bca 100644
+--- a/crates/gpui_platform_apple/src/shaders.metal
++++ b/crates/gpui_platform_apple/src/shaders.metal
+@@ -39,6 +39,8 @@ float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_rad
+ float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
+                Corners_ScaledPixels corner_radii);
+ float quad_sdf_impl(float2 center_to_point, float corner_radius);
++float2 corner_shape(float radius, float2 half_size);
++float squircle_sdf(float2 corner_center_to_point, float corner_radius, float exponent);
+ float4 over(float4 below, float4 above);
+ float radians(float degrees);
+ 
+@@ -129,7 +131,10 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
+   const float antialias_threshold = 0.5;
+ 
+   // Radius of the nearest corner
+-  float corner_radius = pick_corner_radius(center_to_point, quad.corner_radii);
++  float picked_radius = pick_corner_radius(center_to_point, quad.corner_radii);
++  float2 shape = quad.background.pad == 1u ? float2(picked_radius, 2.0)
++                                           : corner_shape(picked_radius, half_size);
++  float corner_radius = shape.x;
+ 
+   // Width of the nearest borders
+   float2 border = float2(
+@@ -180,7 +185,7 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
+   }
+ 
+   // Signed distance of the point to the outside edge of the quad's border
+-  float outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
++  float outer_sdf = squircle_sdf(corner_center_to_point, corner_radius, shape.y);
+ 
+   // Approximate signed distance of the point to the inside edge of the quad's
+   // border. It is negative outside this edge (within the border), and
+@@ -1163,10 +1168,33 @@ float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
+     float2 half_size = float2(bounds.size.width, bounds.size.height) / 2.0;
+     float2 center = float2(bounds.origin.x, bounds.origin.y) + half_size;
+     float2 center_to_point = point - center;
+-    float corner_radius = pick_corner_radius(center_to_point, corner_radii);
++    float2 shape = corner_shape(pick_corner_radius(center_to_point, corner_radii), half_size);
+     float2 corner_to_point = fabs(center_to_point) - half_size;
+-    float2 corner_center_to_point = corner_to_point + corner_radius;
+-    return quad_sdf_impl(corner_center_to_point, corner_radius);
++    float2 corner_center_to_point = corner_to_point + shape.x;
++    return squircle_sdf(corner_center_to_point, shape.x, shape.y);
++}
++
++// Effective radius and exponent of a corner: 2x wider superellipse, easing back to a circle for pills.
++float2 corner_shape(float radius, float2 half_size) {
++    float limit = min(half_size.x, half_size.y);
++    if (radius <= 0.0 || radius >= limit) {
++        return float2(max(radius, 0.0), 2.0);
++    }
++    float s = saturate((limit - radius) * 2.0 / limit);
++    return float2(min(radius * mix(1.0, 2.0, s), limit), mix(2.0, 4.0, s));
++}
++
++float squircle_sdf(float2 corner_center_to_point, float corner_radius, float exponent) {
++    float2 outside = max(float2(0.0), corner_center_to_point);
++    float reach = max(outside.x, outside.y);
++    if (corner_radius == 0.0 || exponent <= 2.0 || reach <= 0.0) {
++        return quad_sdf_impl(corner_center_to_point, corner_radius);
++    }
++    float2 unit = max(outside / reach, float2(1e-4));
++    float sum = pow(unit.x, exponent) + pow(unit.y, exponent);
++    float norm = reach * pow(sum, 1.0 / exponent);
++    float slope = length(pow(unit, float2(exponent - 1.0))) / pow(sum, (exponent - 1.0) / exponent);
++    return (norm - corner_radius) / slope + min(0.0, max(corner_center_to_point.x, corner_center_to_point.y));
+ }
+ 
+ // Implementation of quad signed distance field
+@@ -1379,6 +1407,8 @@ struct BlurParams {
+   float4 clip;
+   // Where a restore's saved corner sits in the frame, less where it sits in the saved texture.
+   float2 shift;
++  // Nonzero for circular corners rather than squircles.
++  float circular;
+ };
+ 
+ struct BlurVarying {
+@@ -1452,9 +1482,8 @@ static float blur_coverage(float2 position, constant BlurParams &params) {
+     radius = p.x > 0.0 ? params.radii.y : params.radii.x;
+   }
+   radius = min(radius, min(half_size.x, half_size.y));
+-  float2 q = abs(p) - half_size + radius;
+-  float distance = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+-  return saturate(0.5 - distance);
++  float2 shape = params.circular != 0.0 ? float2(radius, 2.0) : corner_shape(radius, half_size);
++  return saturate(0.5 - squircle_sdf(abs(p) - half_size + shape.x, shape.x, shape.y));
+ }
+ 
+ fragment float4 blur_composite_fragment(BlurVarying input [[stage_in]],
