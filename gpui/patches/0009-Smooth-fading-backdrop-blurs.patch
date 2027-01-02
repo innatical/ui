@@ -1,0 +1,288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innui <innui@localhost>
+Date: Fri, 1 Jan 2027 20:59:22 -0800
+Subject: [PATCH] Smooth fading backdrop blurs
+
+A fading blur stretched its downsampled levels with linear sampling, which showed their texels as a faint grid. It now samples them with a cubic B-spline spread as far as before, and every blur is dithered by half a step so dark ones don't show bands.
+---
+ .../gpui_platform_apple/src/metal_renderer.rs | 35 ++++++++++
+ crates/gpui_platform_apple/src/shaders.metal  | 65 ++++++++++++-------
+ crates/gpui_renderer_wgpu/src/blur.wgsl       | 58 ++++++++++++-----
+ .../gpui_renderer_wgpu/src/wgpu_renderer.rs   | 38 +++++++++++
+ 4 files changed, 157 insertions(+), 39 deletions(-)
+
+diff --git a/crates/gpui_platform_apple/src/metal_renderer.rs b/crates/gpui_platform_apple/src/metal_renderer.rs
+index 84b638b..88b9fb6 100644
+--- a/crates/gpui_platform_apple/src/metal_renderer.rs
++++ b/crates/gpui_platform_apple/src/metal_renderer.rs
+@@ -1968,6 +1968,41 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn headless_renderer_hides_the_texels_of_a_fading_backdrop_blur() -> Result<()> {
++        use gpui::PlatformHeadlessRenderer as _;
++
++        let half = |y: f32, color: gpui::Hsla| {
++            let bounds = Bounds {
++                origin: Point { x: ScaledPixels(0.0), y: ScaledPixels(y) },
++                size: size(ScaledPixels(256.0), ScaledPixels(128.0)),
++            };
++            gpui::Quad { bounds, content_mask: ContentMask { bounds }, background: color.into(), ..Default::default() }
++        };
++        let everything = Bounds { origin: Point::default(), size: size(ScaledPixels(256.0), ScaledPixels(256.0)) };
++        let mut scene = Scene::default();
++        scene.insert_primitive(half(0.0, gpui::black()));
++        scene.insert_primitive(half(128.0, gpui::white()));
++        scene.insert_primitive(gpui::BackdropBlur {
++            order: 0,
++            radius: ScaledPixels(36.0),
++            fade: ScaledPixels(0.0),
++            fade_left: ScaledPixels(-16.0),
++            bounds: everything,
++            content_mask: ContentMask { bounds: everything },
++            corner_radii: Default::default(),
++        });
++        scene.finish();
++
++        let image = MetalHeadlessRenderer::new()?
++            .render_scene_to_image(&scene, size(DevicePixels(256), DevicePixels(256)))?;
++        let light = |y: u32| (100..104).map(|x| image.get_pixel(x, y).0[0] as i32).sum::<i32>() as f32 / 4.0;
++        let bend = |y: u32| (light(y + 8) - 2.0 * light(y) + light(y - 8)).abs();
++        let most = (40..216).map(bend).fold(0.0, f32::max);
++        assert!(most < 10.0,"the blur bends by {most} at a texel's edge");
++        Ok(())
++    }
++
+     #[test]
+     fn headless_renderer_keeps_what_surrounds_a_backdrop_blur_out_of_it() -> Result<()> {
+         use gpui::PlatformHeadlessRenderer as _;
+diff --git a/crates/gpui_platform_apple/src/shaders.metal b/crates/gpui_platform_apple/src/shaders.metal
+index 26c2bca..7ea08c0 100644
+--- a/crates/gpui_platform_apple/src/shaders.metal
++++ b/crates/gpui_platform_apple/src/shaders.metal
+@@ -1486,31 +1486,51 @@ static float blur_coverage(float2 position, constant BlurParams &params) {
+   return saturate(0.5 - squircle_sdf(abs(p) - half_size + shape.x, shape.x, shape.y));
+ }
+ 
++// Dithers by up to half a step, so dark blurs don't show bands.
++static float3 blur_dithered(float3 color, float2 position) {
++  return color + dither_offset(position) * 0.5 / 255.0;
++}
++
+ fragment float4 blur_composite_fragment(BlurVarying input [[stage_in]],
+                                         texture2d<float> source [[texture(0)]],
+                                         sampler s [[sampler(0)]],
+                                         constant BlurParams &params [[buffer(0)]]) {
+   float4 color = blur_upsample(source, s, input.position.xy / params.target_size, params);
+-  return float4(color.rgb, color.a * blur_coverage(input.position.xy, params));
+-}
+-
+-// Samples a downsampled level with the upsampling tent, which hides its texels.
+-static float4 blur_level_tent(array<texture2d<float>, 6> levels, int level, sampler s,
+-                              float2 uv, constant BlurParams &params) {
++  return float4(blur_dithered(color.rgb, input.position.xy),color.a * blur_coverage(input.position.xy, params));
++}
++
++// Samples a level with a cubic B-spline, as linear sampling shows its texels when stretched this far.
++static float4 blur_cubic(texture2d<float> source, sampler s, float2 uv, float2 size,
++                         constant BlurParams &params) {
++  float2 at = uv * size - 0.5;
++  float2 texel = floor(at);
++  float2 f = at - texel;
++  float2 g = 1.0 - f;
++  float2 w0 = g * g * g / 6.0;
++  float2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
++  float2 w3 = f * f * f / 6.0;
++  float2 near = w0 + w1;
++  float2 far = 1.0 - near;
++  float2 a = (texel - 0.5 + w1 / near) / size;
++  float2 b = (texel + 1.5 + w3 / far) / size;
++  return (blur_tap_in(source, s, params, a) * near.x +
++          blur_tap_in(source, s, params, float2(b.x, a.y)) * far.x) * near.y +
++         (blur_tap_in(source, s, params, float2(a.x, b.y)) * near.x +
++          blur_tap_in(source, s, params, b) * far.x) * far.y;
++}
++
++// Samples a downsampled level, spread as far as the upsampling tent would.
++static float4 blur_level_smooth(array<texture2d<float>, 6> levels, int level, sampler s,
++                                float2 uv, constant BlurParams &params) {
+   texture2d<float> source = levels[level - 1];
+   float2 size = floor(params.target_size / exp2(float(level)));
+-  float2 h = 0.5 / size * params.offset;
+-  float4 sum = blur_tap_in(source, s, params, uv + float2(-h.x * 2.0, 0.0));
+-  sum += blur_tap_in(source, s, params, uv + float2(-h.x, h.y)) * 2.0;
+-  sum += blur_tap_in(source, s, params, uv + float2(0.0, h.y * 2.0));
+-  sum += blur_tap_in(source, s, params, uv + float2(h.x, h.y)) * 2.0;
+-  sum += blur_tap_in(source, s, params, uv + float2(h.x * 2.0, 0.0));
+-  sum += blur_tap_in(source, s, params, uv + float2(h.x, -h.y)) * 2.0;
+-  sum += blur_tap_in(source, s, params, uv + float2(0.0, -h.y * 2.0));
+-  sum += blur_tap_in(source, s, params, uv + float2(-h.x, -h.y)) * 2.0;
+-  return sum / 12.0;
++  float2 h = sqrt(max(params.offset * params.offset / 3.0 - 1.0 / 6.0, 0.0)) / size;
++  float4 sum = blur_cubic(source, s, uv - h, size, params);
++  sum += blur_cubic(source, s, uv + h, size, params);
++  sum += blur_cubic(source, s, uv + float2(h.x, -h.y), size, params);
++  sum += blur_cubic(source, s, uv - float2(h.x, -h.y), size, params);
++  return sum * 0.25;
+ }
+-
+ // Blends between downsampled levels so the blur weakens toward the bottom of its bounds, or
+ // toward the top with a negative fade,
+ // and fades into what is beneath where it is weaker than the first level.
+@@ -1536,15 +1556,16 @@ fragment float4 blur_composite_progressive_fragment(
+   float4 color;
+   float fade = 1.0;
+   if (lod < 1.0) {
+-    color = blur_level_tent(levels, 1, s, uv, params);
++    color = blur_level_smooth(levels, 1, s, uv, params);
+     fade = lod;
+   } else {
+     float low = floor(lod);
+-    float high = min(low + 1.0, params.levels);
+-    color = mix(blur_level_tent(levels, int(low), s, uv, params),
+-                blur_level_tent(levels, int(high), s, uv, params), lod - low);
++    color = blur_level_smooth(levels, int(low), s, uv, params);
++    if (lod > low) {
++      color = mix(color, blur_level_smooth(levels, int(low) + 1, s, uv, params), lod - low);
++    }
+   }
+-  return float4(color.rgb, color.a * blur_coverage(input.position.xy, params) * fade);
++  return float4(blur_dithered(color.rgb, input.position.xy), color.a * blur_coverage(input.position.xy, params) * fade);
+ }
+ 
+ // Puts back what a rounded clip kept, wherever it lies outside the clip's rounded rectangle.
+diff --git a/crates/gpui_renderer_wgpu/src/blur.wgsl b/crates/gpui_renderer_wgpu/src/blur.wgsl
+index da9f5e6..f1c5980 100644
+--- a/crates/gpui_renderer_wgpu/src/blur.wgsl
++++ b/crates/gpui_renderer_wgpu/src/blur.wgsl
+@@ -132,19 +132,41 @@ fn level_tap(level: i32, raw_uv: vec2<f32>) -> vec4<f32> {
+     }
+ }
+ 
+-// Samples a downsampled level with the upsampling tent, which hides its texels.
+-fn level_tent(level: i32, uv: vec2<f32>) -> vec4<f32> {
++// Samples a level with a cubic B-spline, as linear sampling shows its texels when stretched this far.
++fn level_cubic(level: i32, uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
++    let at = uv * size - 0.5;
++    let texel = floor(at);
++    let f = at - texel;
++    let g = 1.0 - f;
++    let w0 = g * g * g / 6.0;
++    let w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
++    let w3 = f * f * f / 6.0;
++    let near = w0 + w1;
++    let far = 1.0 - near;
++    let a = (texel - 0.5 + w1 / near) / size;
++    let b = (texel + 1.5 + w3 / far) / size;
++    return (level_tap(level, a) * near.x + level_tap(level, vec2<f32>(b.x, a.y)) * far.x) * near.y
++        + (level_tap(level, vec2<f32>(a.x, b.y)) * near.x + level_tap(level, b) * far.x) * far.y;
++}
++
++// Samples a downsampled level, spread as far as the upsampling tent would.
++fn level_smooth(level: i32, uv: vec2<f32>) -> vec4<f32> {
+     let size = floor(params.target_size / exp2(f32(level)));
+-    let h = 0.5 / size * params.offset;
+-    var sum = level_tap(level, uv + vec2<f32>(-h.x * 2.0, 0.0));
+-    sum += level_tap(level, uv + vec2<f32>(-h.x, h.y)) * 2.0;
+-    sum += level_tap(level, uv + vec2<f32>(0.0, h.y * 2.0));
+-    sum += level_tap(level, uv + vec2<f32>(h.x, h.y)) * 2.0;
+-    sum += level_tap(level, uv + vec2<f32>(h.x * 2.0, 0.0));
+-    sum += level_tap(level, uv + vec2<f32>(h.x, -h.y)) * 2.0;
+-    sum += level_tap(level, uv + vec2<f32>(0.0, -h.y * 2.0));
+-    sum += level_tap(level, uv + vec2<f32>(-h.x, -h.y)) * 2.0;
+-    return sum / 12.0;
++    let h = sqrt(max(params.offset * params.offset / 3.0 - 1.0 / 6.0, 0.0)) / size;
++    var sum = level_cubic(level, uv - h, size);
++    sum += level_cubic(level, uv + h, size);
++    sum += level_cubic(level, uv + vec2<f32>(h.x, -h.y), size);
++    sum += level_cubic(level, uv - vec2<f32>(h.x, -h.y), size);
++    return sum * 0.25;
++}
++
++// Ordered dithering by up to half a step, so dark blurs don't show bands.
++fn dithered(color: vec4<f32>, position: vec2<f32>) -> vec4<f32> {
++    let cell = vec2<u32>(position) & vec2<u32>(3u);
++    let z = cell.x ^ cell.y;
++    let threshold = ((z & 1u) << 3u) | ((cell.y & 1u) << 2u) | (z & 2u) | ((cell.y & 2u) >> 1u);
++    let step = ((f32(threshold) + 0.5) / 16.0 - 0.5) / 255.0;
++    return vec4<f32>(color.rgb + step * color.a, color.a);
+ }
+ 
+ // Blends between downsampled levels so the blur weakens toward the bottom of its bounds, or
+@@ -195,19 +217,21 @@ fn fs_composite_progressive(@builtin(position) position: vec4<f32>) -> @location
+     var color: vec4<f32>;
+     var fade = 1.0;
+     if (lod < 1.0) {
+-        color = level_tent(1, uv);
++        color = level_smooth(1, uv);
+         fade = lod;
+     } else {
+         let low = floor(lod);
+-        let high = min(low + 1.0, params.levels);
+-        color = mix(level_tent(i32(low), uv), level_tent(i32(high), uv), lod - low);
++        color = level_smooth(i32(low), uv);
++        if (lod > low) {
++            color = mix(color, level_smooth(i32(low) + 1, uv), lod - low);
++        }
+     }
+-    return finish(color, coverage_of(position.xy) * fade);
++    return finish(dithered(color, position.xy), coverage_of(position.xy) * fade);
+ }
+ 
+ @fragment
+ fn fs_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+-    return finish(upsample(position.xy / params.target_size), coverage_of(position.xy));
++    return finish(dithered(upsample(position.xy / params.target_size), position.xy), coverage_of(position.xy));
+ }
+ 
+ // Puts back what a rounded clip kept, wherever it lies outside the clip's rounded rectangle.
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+index e7f813f..fa0654f 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -3279,6 +3279,44 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn headless_renderer_hides_the_texels_of_a_fading_backdrop_blur() -> anyhow::Result<()> {
++        let rect = |y: f32, h: f32| Bounds {
++            origin: Point { x: 0.0.into(), y: y.into() },
++            size: Size { width: 256.0.into(), height: h.into() },
++        };
++        let quad = |bounds: Bounds<ScaledPixels>, color: Hsla| Quad {
++            order: 0,
++            border_style: BorderStyle::Solid,
++            bounds,
++            content_mask: ContentMask { bounds },
++            background: color.into(),
++            border_color: color,
++            corner_radii: Corners::default(),
++            border_widths: Edges::default(),
++        };
++        let mut scene = Scene::default();
++        scene.insert_primitive(quad(rect(0.0, 128.0), gpui::black()));
++        scene.insert_primitive(quad(rect(128.0, 128.0), gpui::white()));
++        scene.insert_primitive(gpui::BackdropBlur {
++            order: 0,
++            radius: ScaledPixels(36.0),
++            fade: ScaledPixels(0.0),
++            fade_left: ScaledPixels(-16.0),
++            bounds: rect(0.0, 256.0),
++            content_mask: ContentMask { bounds: rect(0.0, 256.0) },
++            corner_radii: Corners::default(),
++        });
++        scene.finish();
++
++        let image = WgpuHeadlessRenderer::new()?.render_scene_to_image(&scene, device_size(256, 256))?;
++        let light = |y: u32| (100..104).map(|x| image.get_pixel(x, y).0[0] as i32).sum::<i32>() as f32 / 4.0;
++        let bend = |y: u32| (light(y + 8) - 2.0 * light(y) + light(y - 8)).abs();
++        let most = (40..216).map(bend).fold(0.0, f32::max);
++        assert!(most < 10.0, "the blur bends by {most} at a texel's edge");
++        Ok(())
++    }
++
+     #[test]
+     fn headless_renderer_keeps_what_surrounds_a_backdrop_blur_out_of_it() -> anyhow::Result<()> {
+         let quad = |bounds: Bounds<ScaledPixels>, color: Hsla| Quad {
