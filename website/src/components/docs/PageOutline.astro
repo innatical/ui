@@ -1,0 +1,25 @@
+---
+import type { MarkdownHeading } from "astro";
+
+interface Props {
+  headings: MarkdownHeading[];
+}
+const { headings } = Astro.props;
+---
+
+<nav aria-label="On this page" class="p-4">
+  <ul class="space-y-2 text-sm">
+    {
+      headings.map((heading) => (
+        <li class:list={[heading.depth === 3 && "ps-[3ch]"]}>
+          <a
+            href={`#${heading.slug}`}
+            class="block text-neutral-600 hover:text-black hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
+          >
+            {heading.text}
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</nav>

@@ -1,0 +1,46 @@
+---
+import ContributorAvatars from "@/components/ContributorAvatars.astro";
+import Section from "@/components/Section.astro";
+import TextLink from "@/components/TextLink.astro";
+import { getGpuiContributors, getZedContributors } from "@/lib/contributor";
+import CommunityLinks from "./CommunityLinks";
+import ContentWidth from "./ContentWidth.astro";
+
+const [gpuiContributors, zedContributors] = await Promise.all([
+  getGpuiContributors(),
+  getZedContributors(),
+]);
+const featuredGpui = gpuiContributors.slice(0, 16);
+const featuredHandles = new Set(featuredGpui.map(({ handle }) => handle));
+const contributors = [
+  ...featuredGpui,
+  ...zedContributors.filter(({ handle }) => !featuredHandles.has(handle)),
+].slice(0, 24);
+---
+
+<Section
+  id="community"
+  aria-labelledby="community-title"
+  spacing="home"
+  divider
+>
+  <ContentWidth class="space-y-3">
+    <h2
+      id="community-title"
+      class="text-3xl leading-tight tracking-tight sm:text-[2rem]"
+    >
+      GPUI has a home of its own
+    </h2>
+    <p class="text-neutral-700 dark:text-neutral-300">
+      GPUI has its own repository, separate from Zed. It’s Apache-2.0 licensed
+      and available on <TextLink href="https://crates.io/crates/gpui"
+        >crates.io</TextLink
+      >.
+    </p>
+    <CommunityLinks />
+    <div class="space-y-3 pt-3">
+      <ContributorAvatars {contributors} />
+      <TextLink href="/community/">Meet the community &rarr;</TextLink>
+    </div>
+  </ContentWidth>
+</Section>

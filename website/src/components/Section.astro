@@ -1,0 +1,36 @@
+---
+import type { HTMLAttributes } from "astro/types";
+
+interface Props extends HTMLAttributes<"section"> {
+  as?: "header" | "main" | "section" | "div" | "footer";
+  spacing?: "default" | "home" | "none";
+  divider?: boolean;
+}
+
+const {
+  as: Tag = "section",
+  spacing = "default",
+  divider = false,
+  class: className,
+  ...attributes
+} = Astro.props;
+---
+
+<Tag
+  {...attributes}
+  class:list={[
+    "border-t",
+    !divider && "first:border-t-0",
+    divider && [
+      "relative before:pointer-events-none",
+      "before:absolute before:inset-x-0 before:top-0",
+      "before:h-2.5 before:border-b",
+      "before:bg-[repeating-linear-gradient(135deg,transparent_0_4px,var(--section-stripe)_4px_5px)]",
+    ],
+    spacing === "default" && "px-5 py-8 sm:px-8 lg:px-12 lg:py-10",
+    spacing === "home" && "py-[clamp(2.75rem,5vw,4.5rem)]",
+    className,
+  ]}
+>
+  <slot />
+</Tag>

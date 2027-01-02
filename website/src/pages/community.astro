@@ -1,0 +1,13 @@
+---
+import DocsChapterLayout from "@/layouts/DocsChapterLayout.astro";
+import { Content, frontmatter, getHeadings } from "@/markdown/community.md";
+---
+
+<DocsChapterLayout
+  title={frontmatter.title}
+  description={frontmatter.description}
+  headings={getHeadings()}
+  source="https://github.com/zed-industries/gpui/blob/main/website/src/markdown/community.md"
+>
+  <Content />
+</DocsChapterLayout>

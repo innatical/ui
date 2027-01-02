@@ -1,0 +1,307 @@
+---
+import Button from "@/components/Button.astro";
+---
+
+<Button
+  id="docs-search-trigger"
+  size="compact"
+  aria-label="Search docs"
+  aria-haspopup="dialog"
+  aria-keyshortcuts="Meta+K Control+K"
+  class="cursor-pointer gap-1.5"
+>
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.75"
+    stroke-linecap="round"
+    aria-hidden="true"
+    class="size-3.5 shrink-0"
+  >
+    <circle cx="10.5" cy="10.5" r="5.75"></circle>
+    <path d="m15 15 4 4"></path>
+  </svg>
+  <span class="sm:hidden">Search</span>
+  <kbd
+    id="docs-search-shortcut"
+    aria-hidden="true"
+    class="hidden font-mono text-xs leading-4 text-neutral-600 sm:inline dark:text-neutral-400"
+    hidden></kbd>
+</Button>
+
+<dialog
+  id="docs-search"
+  aria-labelledby="docs-search-title"
+  class="fixed inset-x-0 top-[min(12dvh,6rem)] mx-auto w-[min(38rem,calc(100%-2rem))] max-w-none overflow-hidden rounded-xl border bg-white text-neutral-950 shadow-xl backdrop:bg-black/30 dark:bg-neutral-900 dark:text-neutral-100 dark:backdrop:bg-black/60"
+>
+  <div class="flex max-h-[76dvh] flex-col">
+    <h2 id="docs-search-title" class="sr-only">Search GPUI docs</h2>
+    <div class="flex items-center gap-3 border-b px-4">
+      <input
+        type="search"
+        autofocus
+        autocomplete="off"
+        spellcheck="false"
+        role="combobox"
+        aria-label="Search GPUI docs"
+        aria-autocomplete="list"
+        aria-expanded="false"
+        aria-controls="docs-search-results"
+        placeholder="Search GPUI docs…"
+        class="min-w-0 flex-1 bg-transparent py-2.5 text-sm placeholder:text-neutral-600 dark:placeholder:text-neutral-400"
+      />
+      <form method="dialog">
+        <button
+          type="submit"
+          class="rounded border px-2 py-1 text-xs text-neutral-600 hover:text-black dark:text-neutral-400 dark:hover:text-neutral-100"
+          aria-label="Close search">Esc</button
+        >
+      </form>
+    </div>
+    <div class="min-h-0 overflow-y-auto">
+      <p
+        id="docs-search-status"
+        role="status"
+        class="px-4 py-3 text-sm text-neutral-600 dark:text-neutral-400"
+      >
+        Search chapters, sections, and examples.
+      </p>
+      <div
+        id="docs-search-results"
+        role="listbox"
+        aria-label="Search results"
+        class="divide-y"
+        hidden
+      >
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<style>
+  #docs-search input:focus-visible {
+    outline: none;
+  }
+
+  #docs-search input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  #docs-search-results :global(mark) {
+    background: light-dark(var(--color-blue-100), var(--color-blue-950));
+    color: light-dark(var(--color-blue-800), var(--color-blue-200));
+    font-weight: inherit;
+  }
+</style>
+
+<script>
+  interface ResultSection {
+    title: string;
+    url: string;
+    excerpt: string;
+  }
+
+  interface SearchResult {
+    url: string;
+    excerpt: string;
+    meta: { title: string };
+    sub_results: (ResultSection & {
+      anchor?: { element: string };
+      weighted_locations: { balanced_score: number }[];
+    })[];
+  }
+
+  interface Pagefind {
+    search(query: string): Promise<{
+      results: { data(): Promise<SearchResult> }[];
+    }>;
+  }
+
+  const dialog = document.querySelector<HTMLDialogElement>("#docs-search")!;
+  const trigger = document.querySelector<HTMLButtonElement>(
+    "#docs-search-trigger",
+  )!;
+  const input = dialog.querySelector<HTMLInputElement>("input")!;
+  const results = dialog.querySelector<HTMLElement>("#docs-search-results")!;
+  const status = dialog.querySelector<HTMLElement>("#docs-search-status")!;
+  const shortcut = document.querySelector<HTMLElement>(
+    "#docs-search-shortcut",
+  )!;
+  shortcut.textContent = /Mac|iPhone|iPad|iPod/.test(navigator.userAgent)
+    ? "⌘ K"
+    : "Ctrl K";
+  shortcut.hidden = false;
+
+  const indexUrl = "/pagefind/pagefind.js";
+  let engine: Promise<Pagefind> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let revision = 0;
+  let links: HTMLAnchorElement[] = [];
+  let active = -1;
+
+  function openSearch() {
+    if (!dialog.open) dialog.showModal();
+    input.focus();
+  }
+
+  function select(index: number) {
+    const previous = links[active];
+    if (previous) previous.setAttribute("aria-selected", "false");
+    active = index;
+    const next = links[active];
+    if (next) {
+      next.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", next.id);
+      next.scrollIntoView({ block: "nearest" });
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function resetResults(message: string) {
+    select(-1);
+    links = [];
+    results.replaceChildren();
+    results.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    status.classList.remove("sr-only");
+    status.textContent = message;
+  }
+
+  function showResults(pages: SearchResult[]) {
+    for (const page of pages) {
+      let best = page.sub_results[0];
+      let bestScore = -Infinity;
+      for (const result of page.sub_results) {
+        const score = result.weighted_locations.reduce(
+          (total, { balanced_score }) => total + balanced_score,
+          0,
+        );
+        if (score > bestScore) {
+          best = result;
+          bestScore = score;
+        }
+      }
+      const section =
+        best?.anchor && best.anchor.element !== "h1" ? best : undefined;
+      const url = new URL(section?.url ?? page.url, location.origin);
+      if (url.origin !== location.origin || !url.pathname.startsWith("/docs/"))
+        continue;
+
+      const link = document.createElement("a");
+      link.href = url.pathname + url.hash;
+      link.id = `docs-search-hit-${links.length}`;
+      link.role = "option";
+      link.tabIndex = -1;
+      link.setAttribute("aria-selected", "false");
+      link.className =
+        "block px-4 py-2.5 hover:bg-neutral-100 aria-selected:bg-neutral-100 dark:hover:bg-neutral-800 dark:aria-selected:bg-neutral-800";
+
+      const title = document.createElement("span");
+      title.className = "block text-sm";
+      title.textContent = section
+        ? `${page.meta.title} / ${section.title}`
+        : page.meta.title;
+
+      const excerpt = document.createElement("span");
+      excerpt.className =
+        "mt-1 block line-clamp-2 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400";
+      // Pagefind HTML-encodes excerpts before inserting its own mark tags.
+      excerpt.innerHTML = best?.excerpt ?? page.excerpt;
+
+      link.append(title, excerpt);
+      links.push(link);
+    }
+
+    if (!links.length) {
+      resetResults("No matching docs. Try a different term.");
+      return;
+    }
+    results.replaceChildren(...links);
+    results.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+    status.textContent = `${links.length} ${links.length === 1 ? "result" : "results"} shown.`;
+    status.classList.add("sr-only");
+    select(0);
+  }
+
+  async function search(query: string, requested: number) {
+    try {
+      engine ??= import(/* @vite-ignore */ indexUrl).catch((error) => {
+        engine = undefined;
+        throw error;
+      });
+      const pagefind = await engine;
+      if (requested !== revision || !dialog.open) return;
+      const { results: matches } = await pagefind.search(query);
+      if (requested !== revision || !dialog.open) return;
+      const pages = await Promise.all(
+        matches.slice(0, 8).map((hit) => hit.data()),
+      );
+      if (requested === revision && dialog.open) showResults(pages);
+    } catch {
+      if (requested === revision && dialog.open) {
+        resetResults(
+          "Search is unavailable. For a local preview, run pnpm build to generate the index.",
+        );
+      }
+    }
+  }
+
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    const requested = ++revision;
+    const query = input.value.trim();
+    resetResults(
+      query ? "Searching…" : "Search chapters, sections, and examples.",
+    );
+    if (query) timer = setTimeout(() => void search(query, requested), 160);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing || !links.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      select((active + direction + links.length) % links.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      links[active]?.click();
+    }
+  });
+  trigger.addEventListener("click", () => {
+    trigger.focus({ preventScroll: true });
+    openSearch();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (
+      !event.defaultPrevented &&
+      !event.isComposing &&
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === "k"
+    ) {
+      event.preventDefault();
+      openSearch();
+    }
+  });
+  results.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("a"))
+      dialog.close();
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.isComposing) {
+      event.preventDefault();
+      dialog.close();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    clearTimeout(timer);
+    revision++;
+    input.value = "";
+    resetResults("Search chapters, sections, and examples.");
+  });
+</script>

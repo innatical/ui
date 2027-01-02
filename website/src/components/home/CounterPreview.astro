@@ -1,0 +1,43 @@
+---
+import { existsSync } from "node:fs";
+import CodeBlock from "./CodeBlock.astro";
+import DemoFrame from "./DemoFrame.astro";
+import rust from "../../../demos/counter/src/counter.rs?raw";
+
+const demoPath = "/demos/counter/index.html";
+const hasDemo = existsSync(`public${demoPath}`);
+---
+
+<figure>
+  <div
+    class="grid overflow-hidden rounded border bg-white shadow shadow-black/5 lg:grid-cols-[minmax(0,1fr)_minmax(12rem,25%)] lg:grid-rows-[32rem] dark:bg-neutral-950"
+  >
+    <div class="min-w-0 bg-neutral-100 dark:bg-neutral-900">
+      <CodeBlock
+        code={rust.trimEnd()}
+        class="max-h-80 lg:h-full lg:max-h-none"
+      />
+    </div>
+    <div
+      class="flex min-w-0 flex-col border-t bg-neutral-50 lg:border-t-0 lg:border-l dark:bg-neutral-900"
+    >
+      {
+        hasDemo ? (
+          <DemoFrame src={demoPath} title="Interactive GPUI counter" />
+        ) : (
+          <div class="grid min-h-36 flex-1 place-items-center p-6 text-center text-sm text-neutral-600 dark:text-neutral-400">
+            <p>
+              Live preview not built.
+              {import.meta.env.DEV && (
+                <>
+                  {" "}
+                  Run <code>pnpm demo:build</code> and refresh.
+                </>
+              )}
+            </p>
+          </div>
+        )
+      }
+    </div>
+  </div>
+</figure>

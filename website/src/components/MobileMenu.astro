@@ -1,0 +1,40 @@
+---
+import MobileDrawer from "./MobileDrawer";
+
+interface Props {
+  label: string;
+  until: "sm" | "lg" | "xl";
+  iconOnly?: boolean;
+  class?: string;
+}
+
+const { label, until, iconOnly = false, class: className } = Astro.props;
+const breakpoints = {
+  sm: ["sm:hidden", "(width < 40rem)"],
+  lg: ["lg:hidden", "(width < 64rem)"],
+  xl: ["xl:hidden", "(width < 80rem)"],
+} as const;
+const [visibility, media] = breakpoints[until];
+---
+
+<div
+  class:list={[
+    visibility,
+    "[&>astro-island[ssr]>button]:hidden [&:has(>astro-island:not([ssr]))>details]:hidden",
+    className,
+  ]}
+>
+  <MobileDrawer client:media={media} {label} {media} {iconOnly}>
+    <slot />
+  </MobileDrawer>
+  <details>
+    <summary
+      class="min-h-11 cursor-pointer content-center px-4 text-sm text-neutral-700 dark:text-neutral-300"
+    >
+      {label}
+    </summary>
+    <div class="max-h-[50dvh] overflow-y-auto">
+      <slot />
+    </div>
+  </details>
+</div>

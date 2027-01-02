@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>GPUI social card artwork</title>
+    <style>
+      @font-face {
+        font-family: "IBM Plex Serif";
+        src: url("https://cdn.delta.dev/fonts/IBMPlexSerif-Var.woff2");
+      }
+
+      @font-face {
+        font-family: "iA Writer Quattro S";
+        src: url("https://cdn.delta.dev/fonts/iAWriterQuattroV.woff2");
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        --rail: #d4d4d4;
+        position: relative;
+        width: 1200px;
+        height: 630px;
+        margin: 0;
+        padding: 32px;
+        background:
+          linear-gradient(var(--rail), var(--rail)) 32px 0 / 1px 100%,
+          linear-gradient(var(--rail), var(--rail)) calc(100% - 32px) 0 / 1px
+            100%,
+          linear-gradient(var(--rail), var(--rail)) 0 32px / 100% 1px,
+          linear-gradient(var(--rail), var(--rail)) 0 calc(100% - 32px) / 100%
+            1px,
+          #f5f5f5;
+        background-repeat: no-repeat;
+        color: #171717;
+      }
+
+      main {
+        position: relative;
+        display: flex;
+        height: 100%;
+        flex-direction: column;
+        justify-content: center;
+        padding: 0 64px 8px;
+        border: 1px solid var(--rail);
+        background: #fff;
+      }
+
+      .rule {
+        position: absolute;
+        inset: 72px 0 auto;
+        border-top: 1px solid var(--rail);
+      }
+
+      .rule.bottom {
+        inset: auto 0 50px;
+      }
+
+      .eyebrow {
+        margin: 0 0 8px;
+        color: #737373;
+        font:
+          34px "IBM Plex Serif",
+          serif;
+      }
+
+      h1 {
+        margin: 0;
+        font:
+          74px/1.09 "IBM Plex Serif",
+          serif;
+        letter-spacing: -0.045em;
+      }
+
+      .description {
+        margin: 26px 0 0;
+        color: #525252;
+        font:
+          26px/1.4 "iA Writer Quattro S",
+          sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="rule"></div>
+      <p class="eyebrow">gpui.rs</p>
+      <h1>Fast, lightweight apps in Rust,<br />rendered on the GPU</h1>
+      <p class="description">
+        A Rust UI framework from the creators of Zed and Delta.
+      </p>
+      <div class="rule bottom"></div>
+    </main>
+  </body>
+</html>

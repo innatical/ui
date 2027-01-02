@@ -1,0 +1,46 @@
+---
+import Eyebrow from "@/components/Eyebrow.astro";
+import ExternalLinkIcon from "@/components/ExternalLinkIcon.astro";
+import { docsGuides, docsNavigationGroups } from "@/lib/docs-navigation";
+
+const path = `${Astro.url.pathname.replace(/\/$/, "")}/`;
+const activeHref =
+  path === "/examples/patterns/" ? docsGuides.examples.href : path;
+---
+
+<nav aria-label="Chapters" class="space-y-6 p-4">
+  {
+    docsNavigationGroups.map((group) => (
+      <div>
+        {group.title && (
+          <Eyebrow class="mb-1.5 px-2 text-xs">{group.title}</Eyebrow>
+        )}
+        <ul class="space-y-0.5 text-sm">
+          {group.links.map(({ href, label, external }) => (
+            <li>
+              <a
+                href={href}
+                aria-current={
+                  href === path
+                    ? "page"
+                    : href === activeHref
+                      ? "location"
+                      : undefined
+                }
+                class:list={[
+                  "block rounded border border-transparent px-2 py-1.5",
+                  "leading-snug text-neutral-700 hover:bg-neutral-200 hover:text-black",
+                  "aria-[current]:border-neutral-400/60 aria-[current]:bg-neutral-200/60 aria-[current]:text-black",
+                  "dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-100",
+                  "dark:aria-[current]:border-neutral-600 dark:aria-[current]:bg-neutral-800 dark:aria-[current]:text-neutral-100",
+                ]}
+              >
+                {label} {external && <ExternalLinkIcon />}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))
+  }
+</nav>
